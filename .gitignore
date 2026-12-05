@@ -1,0 +1,19 @@
+.dart_tool/
+.packages
+.pub/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+.metadata
+.idea/
+.vscode/
+*.iml
+.DS_Store
+
+# Python temporary files
+__pycache__/
+*.py[cod]
+
+# Local backup files
+*.backup
+*.backup-*
