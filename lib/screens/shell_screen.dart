@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../theme/tiva_theme.dart';
+import '../widgets/glass_panel.dart';
 import 'home_screen.dart';
 import 'chat_screen.dart';
 import 'feature_screen.dart';
@@ -16,15 +17,7 @@ class ShellScreen extends StatefulWidget {
 class _ShellScreenState extends State<ShellScreen> {
   int index = 0;
   static const titles = ['Home', 'Chat', 'Voice', 'Jokes & Fun', 'Memory', 'Projects', 'Settings', 'More'];
-
-  int get selectedDestination {
-    if (index == 0) return 0;
-    if (index == 1) return 1;
-    if (index == 2) return 2;
-    if (index == 3) return 3;
-    return 4;
-  }
-
+  int get selectedDestination => index == 0 ? 0 : index == 1 ? 1 : index == 2 ? 2 : index == 3 ? 3 : 4;
   void openPage(int page) => setState(() => index = page);
 
   @override
@@ -41,23 +34,24 @@ class _ShellScreenState extends State<ShellScreen> {
     ];
 
     return Scaffold(
-      body: SafeArea(child: Column(children: [
+      backgroundColor: Colors.transparent,
+      body: TivaBackdrop(child: SafeArea(child: Column(children: [
         _TopBar(title: titles[index]),
         Expanded(child: IndexedStack(index: index, children: pages)),
-      ])),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: selectedDestination,
-        onDestinationSelected: (value) => openPage(value == 4 ? 7 : value),
-        backgroundColor: TivaColors.surface,
-        indicatorColor: TivaColors.purple.withOpacity(.25),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_rounded), label: 'Home'),
-          NavigationDestination(icon: Icon(Icons.chat_bubble_outline_rounded), label: 'Chat'),
-          NavigationDestination(icon: Icon(Icons.mic_none_rounded), label: 'Voice'),
-          NavigationDestination(icon: Icon(Icons.sentiment_satisfied_alt_rounded), label: 'Fun'),
-          NavigationDestination(icon: Icon(Icons.grid_view_rounded), label: 'More'),
-        ],
-      ),
+      ]))),
+      bottomNavigationBar: SafeArea(top: false, child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 5, 12, 9),
+        child: GlassPanel(padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 7),
+          radius: BorderRadius.circular(25), blur: 22, glow: true,
+          child: Row(children: [
+            _NavItem(icon: Icons.home_rounded, label: 'Home', selected: selectedDestination == 0, onTap: () => openPage(0)),
+            _NavItem(icon: Icons.chat_bubble_outline_rounded, label: 'Chat', selected: selectedDestination == 1, onTap: () => openPage(1)),
+            _NavItem(icon: Icons.mic_none_rounded, label: 'Voice', selected: selectedDestination == 2, onTap: () => openPage(2)),
+            _NavItem(icon: Icons.sentiment_satisfied_alt_rounded, label: 'Fun', selected: selectedDestination == 3, onTap: () => openPage(3)),
+            _NavItem(icon: Icons.grid_view_rounded, label: 'More', selected: selectedDestination == 4, onTap: () => openPage(7)),
+          ]),
+        ),
+      )),
     );
   }
 }
@@ -65,32 +59,53 @@ class _ShellScreenState extends State<ShellScreen> {
 class _TopBar extends StatelessWidget {
   final String title;
   const _TopBar({required this.title});
-
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
-    child: Row(children: [
-      Container(width: 40, height: 40,
-        decoration: BoxDecoration(borderRadius: BorderRadius.circular(13),
-          gradient: const LinearGradient(colors: [TivaColors.purple, TivaColors.cyan])),
-        child: const Center(child: Text('T', style: TextStyle(fontSize: 25,
-          fontWeight: FontWeight.w900, color: Colors.white)))),
-      const SizedBox(width: 11),
-      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('TIVA AI', style: TextStyle(fontWeight: FontWeight.w800,
-          letterSpacing: 1.2, fontSize: 16)),
-        Text(title.toUpperCase(), style: const TextStyle(fontSize: 9,
-          color: TivaColors.muted, letterSpacing: 1.3)),
-      ]),
-      const Spacer(),
-      Container(padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-        decoration: BoxDecoration(color: TivaColors.surface,
-          borderRadius: BorderRadius.circular(20), border: Border.all(color: Colors.white10)),
-        child: const Row(children: [
-          Icon(Icons.circle, size: 7, color: TivaColors.cyan),
-          SizedBox(width: 6),
-          Text('Local app', style: TextStyle(fontSize: 11, color: TivaColors.muted)),
+    padding: const EdgeInsets.fromLTRB(17, 10, 17, 8),
+    child: GlassPanel(padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+      radius: BorderRadius.circular(22), blur: 18,
+      child: Row(children: [
+        Container(width: 40, height: 40, decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
+            colors: [TivaColors.purple, Color(0xFF456DFF), TivaColors.cyan]),
+          boxShadow: [BoxShadow(color: TivaColors.purple.withValues(alpha: .38), blurRadius: 15)]),
+          child: const Center(child: Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 23))),
+        const SizedBox(width: 11),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('TIVA AI', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.4, fontSize: 16)),
+          Text(title.toUpperCase(), style: const TextStyle(fontSize: 9, color: TivaColors.muted, letterSpacing: 1.5)),
         ])),
-    ]),
+        Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(color: Colors.white.withValues(alpha: .07), borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white.withValues(alpha: .14))),
+          child: const Row(children: [Icon(Icons.circle, size: 7, color: TivaColors.cyan), SizedBox(width: 6),
+            Text('Local app', style: TextStyle(fontSize: 10, color: TivaColors.muted))])),
+      ]),
+    ),
   );
+}
+
+class _NavItem extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  const _NavItem({required this.icon, required this.label, required this.selected, required this.onTap});
+  @override
+  Widget build(BuildContext context) => Expanded(child: InkWell(
+    borderRadius: BorderRadius.circular(17), onTap: onTap,
+    child: AnimatedContainer(duration: const Duration(milliseconds: 220), curve: Curves.easeOut,
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(17),
+        gradient: selected ? LinearGradient(colors: [TivaColors.purple.withValues(alpha: .36), TivaColors.cyan.withValues(alpha: .12)]) : null,
+        border: selected ? Border.all(color: TivaColors.cyan.withValues(alpha: .25)) : null,
+        boxShadow: selected ? [BoxShadow(color: TivaColors.purple.withValues(alpha: .16), blurRadius: 14)] : null),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Icon(icon, size: 21, color: selected ? TivaColors.cyan : TivaColors.muted),
+        const SizedBox(height: 4), Text(label, style: TextStyle(fontSize: 9, fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+          color: selected ? TivaColors.text : TivaColors.muted)),
+      ]),
+    ),
+  ));
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../services/local_store.dart';
 import '../theme/tiva_theme.dart';
+import '../widgets/glass_panel.dart';
 
 class MemoryScreen extends StatefulWidget {
   const MemoryScreen({super.key});
@@ -67,13 +68,13 @@ class _MemoryScreenState extends State<MemoryScreen> {
           ? const Center(child: Text('No saved notes yet.', style: TextStyle(color: TivaColors.muted)))
           : ListView.builder(
               itemCount: memories.length,
-              itemBuilder: (context, index) => Card(
-                color: TivaColors.surface,
-                child: ListTile(
+              itemBuilder: (context, index) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: GlassPanel(padding: EdgeInsets.zero, radius: BorderRadius.circular(18), child: ListTile(
                   leading: const Icon(Icons.bookmark_outline, color: TivaColors.cyan),
                   title: Text(memories[index], style: const TextStyle(fontSize: 13)),
                   trailing: IconButton(icon: const Icon(Icons.delete_outline, color: TivaColors.muted), onPressed: () => remove(memories[index])),
-                ),
+                )),
               ),
             )),
     ]),

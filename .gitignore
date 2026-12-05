@@ -17,3 +17,8 @@ __pycache__/
 # Local backup files
 *.backup
 *.backup-*
+
+# Local APK downloads and safety backups
+apk-output/
+apk-output-*/
+backups/

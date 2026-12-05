@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/local_store.dart';
 import '../theme/tiva_theme.dart';
+import '../widgets/glass_panel.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -66,6 +67,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        backgroundColor: TivaColors.surface,
         title: const Text('Clear local TIVA data?'),
         content: const Text('This deletes the saved chat history and memory notes on this device. This cannot be undone.'),
         actions: [
@@ -77,7 +79,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (confirmed != true) return;
-    await store.clearHistory();
+    await store.clearConversations();
     await store.clearMemories();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -126,7 +128,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const Text('DATA & PRIVACY', style: TextStyle(color: TivaColors.cyan,
             letterSpacing: 1.4, fontSize: 10, fontWeight: FontWeight.w800)),
         const SizedBox(height: 8),
-        Card(color: TivaColors.surface, child: ListTile(
+        GlassPanel(padding: EdgeInsets.zero, radius: BorderRadius.circular(18), child: ListTile(
           leading: const Icon(Icons.delete_sweep_outlined, color: Colors.redAccent),
           title: const Text('Clear chat and memory data'),
           subtitle: const Text('Delete locally saved conversations and notes.',

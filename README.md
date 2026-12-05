@@ -1,33 +1,34 @@
 # TIVA AI — Flutter Android source
 
-## Stage 6 additions
-- Fixed primary navigation so Home, Chat, Voice, Fun and More select the correct destination.
-- Added a More hub for Memory, Projects and Settings.
-- Added a Settings screen with locally saved display-name, haptic and voice-reply preferences.
-- Added a clear-data action with confirmation; it removes local chat history and memory notes.
-- Updated the header status to say “Local app” rather than implying the AI backend is connected.
+## Stage 7 — Glass UI and conversation management
+- Added a reusable translucent glass surface with backdrop blur, reflective highlights, fine borders and soft cyan/purple glow.
+- Applied the glass treatment to the app shell, top bar, bottom navigation, home dashboard, chat composer, message bubbles, feature cards, memory, settings and More screens.
+- Added multiple independent conversations with automatic local saving after user messages and AI replies.
+- Added conversation history with search, reopen, rename, individual delete and a new-conversation action.
+- Added a one-time migration from Stage 6's single saved chat into the new conversation store.
+- Bounded local storage to the latest 60 conversations and 100 messages per conversation.
+- Updated the GitHub Actions build actions to current major versions to reduce Node.js 20 deprecation warnings.
 
 ## Existing foundations
-Native Flutter UI, chat HTTP connector, local chat history, user-managed memory, speech-to-text and text-to-speech integrations, four AI response modes, and a Python local gateway to Ollama.
+Native Flutter Android UI, chat HTTP connector, user-controlled local memory, speech-to-text and text-to-speech integrations, four AI response modes, and a Python gateway to Ollama.
 
 ## Setup
-Install Flutter/Android SDK. From project root:
+From the project root:
 ```bash
-flutter create --platforms=android .
 flutter pub get
-flutter analyze
+flutter analyze --no-fatal-infos
+flutter test
+flutter build apk --release
 ```
-Start Ollama and the Python backend as described in `backend/README.md`. Run with:
-```bash
-flutter run --dart-define=TIVA_API_BASE_URL=http://YOUR_SERVER_LAN_IP:8765
-```
-For Android Emulator use `http://10.0.2.2:8765`.
 
-## Current limitations
-- Voice mode depends on Android speech services and installed TTS engine; must be tested on target device.
-- Voice mode is turn-based (speech-to-text -> AI request -> spoken reply), not continuous full-duplex audio.
-- Memory capture asks for confirmation; notes remain local but are sent to the configured backend with chat requests.
+For the remote Android build, run the GitHub Actions workflow `android-apk.yml`. The APK is uploaded as an Actions artifact. A version tag `v*` also triggers the configured GitHub Release step.
+
+## Important limitations — not yet production complete
+- AI replies require the Python backend and a configured model/provider. The APK build passing does not prove that an AI backend is reachable.
+- On a physical phone, configure `TIVA_API_BASE_URL` to a reachable backend address. The default `10.0.2.2` is for the Android Emulator only.
+- Voice depends on Android speech services and installed TTS; it is turn-based, not continuous full-duplex audio.
 - Research mode does not browse the live internet.
-- Settings preferences are stored locally; haptic and global voice-reply preferences are not yet wired into all app controls.
-- No APK build or real Ollama model response has been verified in this sandbox.
-- Authentication, encrypted storage, HTTPS production hosting, data export/backup, conversation session management and signed release remain future work.
+- Memory and conversation history are stored locally using SharedPreferences. They are not encrypted, account-synced, or backed up in this development build.
+- No account/authentication system, encrypted database, cloud sync, export/import, or production HTTPS service is included.
+- Projects is still a placeholder screen.
+- A successful build and a successful installation do not replace device testing of every feature.
