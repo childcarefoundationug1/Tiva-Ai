@@ -16,6 +16,7 @@ class MoreScreen extends StatelessWidget {
       const SizedBox(height: 20),
       _MoreTile(icon: Icons.psychology_alt_rounded, title: 'Memory', subtitle: 'Review and manage notes saved on this device.', color: TivaColors.cyan, onTap: () => onOpen(4)),
       _MoreTile(icon: Icons.folder_open_rounded, title: 'Projects', subtitle: 'Your coding and creative workspace.', color: TivaColors.purple, onTap: () => onOpen(5)),
+      _MoreTile(icon: Icons.developer_mode_rounded, title: 'Developer Studio', subtitle: 'Diagnose errors, inspect builds and maintain your project.', color: TivaColors.cyan, onTap: () => onOpen(8)),
       _MoreTile(icon: Icons.settings_rounded, title: 'Settings', subtitle: 'Personalize your TIVA experience.', color: TivaColors.pink, onTap: () => onOpen(6)),
       const SizedBox(height: 12),
       GlassPanel(padding: const EdgeInsets.all(16), radius: BorderRadius.circular(18), child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [

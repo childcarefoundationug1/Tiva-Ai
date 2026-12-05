@@ -3,10 +3,12 @@ import '../theme/tiva_theme.dart';
 import '../widgets/glass_panel.dart';
 import 'home_screen.dart';
 import 'chat_screen.dart';
+import 'voice_screen.dart';
 import 'feature_screen.dart';
 import 'memory_screen.dart';
 import 'more_screen.dart';
 import 'settings_screen.dart';
+import 'developer_screen.dart';
 
 class ShellScreen extends StatefulWidget {
   const ShellScreen({super.key});
@@ -16,7 +18,7 @@ class ShellScreen extends StatefulWidget {
 
 class _ShellScreenState extends State<ShellScreen> {
   int index = 0;
-  static const titles = ['Home', 'Chat', 'Voice', 'Jokes & Fun', 'Memory', 'Projects', 'Settings', 'More'];
+  static const titles = ['Home', 'Chat', 'Voice', 'Jokes & Fun', 'Memory', 'Projects', 'Settings', 'More', 'Developer Studio'];
   int get selectedDestination => index == 0 ? 0 : index == 1 ? 1 : index == 2 ? 2 : index == 3 ? 3 : 4;
   void openPage(int page) => setState(() => index = page);
 
@@ -25,12 +27,13 @@ class _ShellScreenState extends State<ShellScreen> {
     final pages = <Widget>[
       HomeScreen(onOpen: openPage),
       const ChatScreen(),
-      const FeatureScreen(title: 'Voice', subtitle: 'Open Chat and turn on voice conversation to speak with TIVA and hear spoken replies. Voice services depend on Android speech recognition and text-to-speech support.', icon: Icons.graphic_eq_rounded),
+      const VoiceScreen(),
       const FeatureScreen(title: 'Jokes & Fun', subtitle: 'Open Chat and select Jokes & Fun mode for AI-generated humour. A working local AI backend is required.', icon: Icons.sentiment_very_satisfied_rounded),
       const MemoryScreen(),
       const FeatureScreen(title: 'Projects', subtitle: 'Your coding and creative project workspace is planned for a later stage.', icon: Icons.folder_open_rounded),
       const SettingsScreen(),
       MoreScreen(onOpen: openPage),
+      const DeveloperScreen(),
     ];
 
     return Scaffold(

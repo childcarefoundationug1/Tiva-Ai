@@ -32,19 +32,68 @@ jobs:
       - name: Generate Android project files
         run: flutter create --platforms=android .
 
-      - name: Set Android application name
+      - name: Configure Android application and permissions
         run: |
-          python - <<'PYCODE'
+          python - <<'PY'
           from pathlib import Path
+          import re
+
           p = Path("android/app/src/main/AndroidManifest.xml")
           s = p.read_text()
-          import re
-          s, count = re.subn(r'android:label="[^"]*"', 'android:label="TIVA AI"', s, count=1)
+
+          s, count = re.subn(
+              r'android:label="[^"]*"',
+              'android:label="TIVA AI"',
+              s,
+              count=1,
+          )
+
           if count != 1:
-              raise SystemExit("Could not locate Android application label")
+              raise SystemExit("Could not set application name.")
+
+          app = re.search(r'<application\b[^>]*>', s)
+
+          if not app:
+              raise SystemExit("Android application element not found.")
+
+          permissions = [
+              "android.permission.INTERNET",
+              "android.permission.RECORD_AUDIO",
+          ]
+
+          additions = ""
+
+          for permission in permissions:
+              if f'android:name="{permission}"' not in s:
+                  additions += (
+                      f'    <uses-permission android:name="{permission}" />\n'
+                  )
+
+          if "android.speech.RecognitionService" not in s:
+              additions += (
+                  "    <queries>\n"
+                  "        <intent>\n"
+                  "            <action android:name="
+                  '"android.speech.RecognitionService" />\n'
+                  "        </intent>\n"
+                  "    </queries>\n"
+              )
+
+          s = s[:app.start()] + additions + s[app.start():]
+
+          app = re.search(r'<application\b[^>]*>', s)
+
+          if app and "android:usesCleartextTraffic" not in app.group(0):
+              updated = app.group(0).replace(
+                  ">",
+                  ' android:usesCleartextTraffic="true">',
+                  1,
+              )
+              s = s[:app.start()] + updated + s[app.end():]
+
           p.write_text(s)
-          print("Android application name set to TIVA AI")
-          PYCODE
+          print("TIVA AI Android manifest configured successfully.")
+          PY
 
       - name: Install dependencies
         run: flutter pub get

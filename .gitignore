@@ -22,3 +22,9 @@ __pycache__/
 apk-output/
 apk-output-*/
 backups/
+
+# Private environment and API key files
+.env
+.env.*
+*.env
+groq.env\n# Local TIVA safety backups\n.tiva_backups/\n*.before-*\n
