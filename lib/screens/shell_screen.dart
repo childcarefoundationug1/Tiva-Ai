@@ -22,18 +22,6 @@ class _ShellScreenState extends State<ShellScreen> {
   final chatKey = GlobalKey<ChatScreenState>();
   final homeController = TextEditingController();
 
-  static const titles = [
-    'Home',
-    'Chat',
-    'Voice',
-    '',
-    'Memory',
-    '',
-    'Settings',
-    'More',
-    'Developer Studio',
-  ];
-
   int get selectedDestination {
     if (index == 2) return 1;
     if (index == 7) return 2;
