@@ -30,15 +30,22 @@ class VoiceService {
   }) async {
     final ready = await initialize();
     if (!ready) return false;
+
     await _speech.listen(
-      onResult: (result) => onResult(result.recognizedWords, result.finalResult),
+      onResult: (result) => onResult(
+        result.recognizedWords,
+        result.finalResult,
+      ),
       onSoundLevelChange: onSoundLevel,
       listenFor: const Duration(seconds: 45),
-      pauseFor: const Duration(seconds: 4),
-      listenOptions: SpeechListenOptions(partialResults: true, cancelOnError: true),
+      pauseFor: const Duration(seconds: 3),
+      listenOptions: SpeechListenOptions(
+        partialResults: true,
+        cancelOnError: true,
+      ),
     );
 
-    // Allow Android time to report that speech recognition has started.
+    // Wait briefly for Android to report that recognition has started.
     for (var attempt = 0; attempt < 20; attempt++) {
       if (_speech.isListening) return true;
       await Future.delayed(const Duration(milliseconds: 100));

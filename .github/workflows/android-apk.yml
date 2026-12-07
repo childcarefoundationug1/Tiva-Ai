@@ -32,6 +32,53 @@ jobs:
       - name: Generate Android project files
         run: flutter create --org com.example --platforms=android .
 
+      - name: Configure Android minimum SDK
+        run: |
+          python - <<'PYTHON'
+          from pathlib import Path
+          import re
+
+          candidates = [
+              Path("android/app/build.gradle.kts"),
+              Path("android/app/build.gradle"),
+          ]
+
+          gradle = next((p for p in candidates if p.exists()), None)
+
+          if gradle is None:
+              raise SystemExit("Android app Gradle file not found.")
+
+          source = gradle.read_text()
+
+          patterns = [
+              (r'(?m)^(\s*)minSdk\s*=\s*flutter\.minSdkVersion\s*$', r'\g<1>minSdk = 23'),
+              (r'(?m)^(\s*)minSdkVersion\s+flutter\.minSdkVersion\s*$', r'\g<1>minSdkVersion 23'),
+          ]
+
+          matches = []
+          for pattern, replacement in patterns:
+              if re.search(pattern, source):
+                  matches.append((pattern, replacement))
+
+          if len(matches) != 1:
+              raise SystemExit(
+                  "STOP: Expected exactly one standard Flutter minimum SDK setting."
+              )
+
+          pattern, replacement = matches[0]
+          updated, count = re.subn(pattern, replacement, source)
+
+          if count != 1:
+              raise SystemExit("STOP: Could not update minimum SDK exactly once.")
+
+          gradle.write_text(updated)
+
+          if not re.search(r'(?m)^\s*minSdk(?:Version)?\s*(?:=\s*)?23\s*$', updated):
+              raise SystemExit("STOP: Minimum SDK verification failed.")
+
+          print(f"Configured {gradle}: minimum SDK 23")
+          PYTHON
+
       - name: Configure Android application and permissions
         run: |
           python - <<'PY'

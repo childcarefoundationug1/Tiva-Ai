@@ -27,6 +27,13 @@ class ChatScreenState extends State<ChatScreen> {
   List<Map<String, dynamic>> conversations = [];
   bool sending = false;
   bool listening = false;
+
+  bool _dictationActive = false;
+  int _dictationGeneration = 0;
+  int _dictationSegment = 0;
+  String _dictationBaseText = '';
+  String _dictationCommitted = '';
+  String _dictationCurrent = '';
   bool loadingHistory = true;
   bool voiceConversation = false;
   String mode = 'companion';
@@ -157,6 +164,8 @@ class ChatScreenState extends State<ChatScreen> {
     _scrollToBottom();
   }
 
+  Future<void> startNewChat() async => _newConversation();
+
   Future<void> _newConversation() async {
     if (sending) return;
     setState(() {
@@ -241,26 +250,101 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> toggleListening() async {
-    if (listening) {
+    if (_dictationActive) {
+      _dictationActive = false;
+      _dictationGeneration++;
       await voice.stopListening();
-      if (mounted) setState(() => listening = false);
+
+      if (mounted) {
+        setState(() => listening = false);
+      }
       return;
     }
-    setState(() => error = null);
-    final started = await voice.listen(onResult: (words, isFinal) {
-      if (!mounted) return;
+
+    if (sending) return;
+
+    _dictationActive = true;
+    final generation = ++_dictationGeneration;
+
+    _dictationBaseText = controller.text.trim();
+    _dictationCommitted = '';
+    _dictationCurrent = '';
+
+    if (mounted) {
       setState(() {
-        controller.text = words;
-        controller.selection = TextSelection.collapsed(offset: controller.text.length);
-        if (isFinal) listening = false;
+        listening = true;
+        error = null;
       });
-      if (isFinal && voiceConversation && words.trim().isNotEmpty) send();
-    });
-    if (!mounted) return;
-    setState(() {
-      listening = started;
-      if (!started) error = 'Speech recognition is unavailable. Check microphone permission and Android speech services.';
-    });
+    }
+
+    await _listenDictationSegment(generation);
+  }
+
+  Future<void> _listenDictationSegment(int generation) async {
+    if (!_dictationActive ||
+        generation != _dictationGeneration ||
+        !mounted) {
+      return;
+    }
+
+    final segment = ++_dictationSegment;
+    _dictationCurrent = '';
+
+    final started = await voice.listen(
+      onResult: (words, isFinal) {
+        if (!mounted ||
+            !_dictationActive ||
+            generation != _dictationGeneration) {
+          return;
+        }
+
+        _dictationCurrent = words.trim();
+
+        if (isFinal && _dictationCurrent.isNotEmpty) {
+          _dictationCommitted = [
+            _dictationCommitted,
+            _dictationCurrent,
+          ].where((part) => part.isNotEmpty).join(' ');
+
+          _dictationCurrent = '';
+        }
+
+        final combined = [
+          _dictationBaseText,
+          _dictationCommitted,
+          _dictationCurrent,
+        ].where((part) => part.isNotEmpty).join(' ');
+
+        setState(() {
+          controller.value = TextEditingValue(
+            text: combined,
+            selection: TextSelection.collapsed(offset: combined.length),
+          );
+        });
+
+        if (isFinal) {
+          Future.delayed(const Duration(milliseconds: 250), () {
+            if (_dictationActive &&
+                generation == _dictationGeneration &&
+                mounted) {
+              _listenDictationSegment(generation);
+            }
+          });
+        }
+      },
+    );
+
+    if (!started &&
+        segment == _dictationSegment &&
+        _dictationActive &&
+        generation == _dictationGeneration &&
+        mounted) {
+      _dictationActive = false;
+      setState(() {
+        listening = false;
+        error = 'Speech recognition stopped or is unavailable. Check microphone permission and Android speech services.';
+      });
+    }
   }
 
   Future<void> speakLatest() async {

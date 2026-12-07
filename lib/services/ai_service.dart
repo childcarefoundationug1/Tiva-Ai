@@ -122,11 +122,13 @@ class AiService {
     List<Map<String, String>> messages, {
     List<String> memories = const [],
     String mode = 'companion',
+    Future<void>? abortTrigger,
   }) async* {
     final headers = await _authenticatedHeaders();
-    final request = http.Request(
+    final request = http.AbortableRequest(
       'POST',
       _endpoint('/v1/chat/stream'),
+      abortTrigger: abortTrigger,
     )
       ..headers.addAll(headers)
       ..headers['Accept'] = 'text/event-stream'

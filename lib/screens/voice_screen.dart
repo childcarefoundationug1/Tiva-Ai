@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
@@ -33,6 +34,14 @@ class _VoiceScreenState extends State<VoiceScreen>
   bool busy = false;
   bool liveConversation = false;
   bool _liveTurnSubmitted = false;
+  Timer? _liveSilenceTimer;
+  Timer? _liveRestartTimer;
+  String _liveCommitted = '';
+  String _liveCurrent = '';
+  int _liveListenGeneration = 0;
+  int _liveRecoveryAttempts = 0;
+  Completer<void>? _liveResponseAbort;
+  bool _liveResponseCancelled = false;
   final TextEditingController draftController = TextEditingController();
 final List<Map<String, String>> voiceMessages = [];
 
@@ -41,14 +50,23 @@ final List<Map<String, String>> voiceMessages = [];
     super.initState();
 
     voice.onRecognitionError = (message) {
-      if (!mounted || !liveConversation) return;
+      if (!mounted || !liveConversation || busy) return;
+
+      final partial = _liveCurrent.trim();
+      if (partial.isNotEmpty) {
+        _liveCommitted = [
+          _liveCommitted,
+          partial,
+        ].where((part) => part.trim().isNotEmpty).join(' ');
+        _liveCurrent = '';
+      }
 
       setState(() {
-        liveConversation = false;
-        state = VoiceState.idle;
         soundLevel = 0;
-        error = 'Speech recognition error: $message';
+        error = 'Reconnecting speech recognition...';
       });
+
+      _scheduleLiveRestart();
     };
 
     animation = AnimationController(
@@ -59,6 +77,10 @@ final List<Map<String, String>> voiceMessages = [];
 
   @override
   void dispose() {
+    _cancelLiveResponse();
+    _liveSilenceTimer?.cancel();
+    _liveRestartTimer?.cancel();
+    _liveListenGeneration++;
     animation.dispose();
     draftController.dispose();
     voice.dispose();
@@ -82,6 +104,14 @@ final List<Map<String, String>> voiceMessages = [];
   Future<void> startLiveConversation() async {
     if (!mounted || busy || liveConversation) return;
 
+    _liveSilenceTimer?.cancel();
+    _liveRestartTimer?.cancel();
+    _liveCommitted = '';
+    _liveCurrent = '';
+    _liveRecoveryAttempts = 0;
+    _liveTurnSubmitted = false;
+    _liveResponseCancelled = false;
+
     setState(() {
       liveConversation = true;
       error = null;
@@ -94,6 +124,15 @@ final List<Map<String, String>> voiceMessages = [];
     await listenForLiveTurn();
   }
 
+  void _cancelLiveResponse() {
+    _liveResponseCancelled = true;
+
+    final abort = _liveResponseAbort;
+    if (abort != null && !abort.isCompleted) {
+      abort.complete();
+    }
+  }
+
   Future<void> endLiveConversation() async {
     if (!liveConversation) return;
 
@@ -103,6 +142,10 @@ final List<Map<String, String>> voiceMessages = [];
       state = VoiceState.idle;
     });
 
+    _cancelLiveResponse();
+    _liveSilenceTimer?.cancel();
+    _liveRestartTimer?.cancel();
+    _liveListenGeneration++;
     await voice.stopListening();
     await voice.stopSpeaking();
 
@@ -111,81 +154,194 @@ final List<Map<String, String>> voiceMessages = [];
     }
   }
 
-  Future<void> listenForLiveTurn() async {
-    if (!mounted || !liveConversation || busy) return;
+  String _combinedLiveTranscript() {
+    return [_liveCommitted, _liveCurrent]
+        .where((part) => part.trim().isNotEmpty)
+        .join(' ')
+        .trim();
+  }
 
-    _liveTurnSubmitted = false;
+  void _scheduleLiveEndpoint() {
+    _liveSilenceTimer?.cancel();
+
+    // Confirm Android's final speech result. New recognized speech or
+    // meaningful microphone activity cancels this endpoint confirmation.
+    _liveSilenceTimer = Timer(
+      const Duration(seconds: 10),
+      () async {
+        if (!mounted ||
+            !liveConversation ||
+            busy ||
+            _liveTurnSubmitted) {
+          return;
+        }
+
+        final completeMessage = _combinedLiveTranscript();
+        if (completeMessage.isEmpty) return;
+
+        _liveTurnSubmitted = true;
+        _liveRestartTimer?.cancel();
+        _liveListenGeneration++;
+
+        _liveCommitted = '';
+        _liveCurrent = '';
+
+        setState(() {
+          transcript = completeMessage;
+          draftController.text = completeMessage;
+          soundLevel = 0;
+        });
+
+        await voice.stopListening();
+
+        if (mounted && liveConversation) {
+          await processMessage(completeMessage, liveTurn: true);
+        }
+      },
+    );
+  }
+
+  void _scheduleLiveRestart() {
+    if (!mounted || !liveConversation || busy || _liveTurnSubmitted) {
+      return;
+    }
+
+    _liveRestartTimer?.cancel();
+
+    _liveRestartTimer = Timer(
+      const Duration(milliseconds: 500),
+      () async {
+        if (!mounted || !liveConversation || busy || _liveTurnSubmitted) {
+          return;
+        }
+
+        await voice.stopListening();
+
+        if (mounted && liveConversation && !busy) {
+          await listenForLiveTurn();
+        }
+      },
+    );
+  }
+
+  Future<void> listenForLiveTurn() async {
+    if (!mounted || !liveConversation || busy || _liveTurnSubmitted) {
+      return;
+    }
+
+    _liveRestartTimer?.cancel();
+    final generation = ++_liveListenGeneration;
 
     setState(() {
       state = VoiceState.listening;
-      transcript = '';
-      draftController.clear();
+      transcript = _combinedLiveTranscript();
+      draftController.text = transcript;
       soundLevel = 0;
+      error = null;
     });
 
     try {
       final started = await voice.listen(
         onResult: (words, isFinal) {
-          if (!mounted) return;
+          if (!mounted ||
+              !liveConversation ||
+              busy ||
+              _liveTurnSubmitted ||
+              generation != _liveListenGeneration) {
+            return;
+          }
+
+          final cleanWords = words.trim();
+
+          if (cleanWords.isNotEmpty) {
+            _liveSilenceTimer?.cancel();
+            _liveCurrent = cleanWords;
+          }
+
+          if (isFinal && cleanWords.isNotEmpty) {
+            _liveCommitted = [
+              _liveCommitted,
+              cleanWords,
+            ].where((part) => part.trim().isNotEmpty).join(' ');
+
+            _liveCurrent = '';
+            _scheduleLiveEndpoint();
+          }
+
+          final combined = _combinedLiveTranscript();
 
           setState(() {
-            transcript = words;
+            transcript = combined;
             draftController.value = TextEditingValue(
-              text: words,
-              selection: TextSelection.collapsed(offset: words.length),
+              text: combined,
+              selection: TextSelection.collapsed(
+                offset: combined.length,
+              ),
             );
           });
 
-          if (isFinal &&
-              words.trim().isNotEmpty &&
-              liveConversation &&
-              !busy &&
-              !_liveTurnSubmitted) {
-            _liveTurnSubmitted = true;
-
-            Future.microtask(() async {
-              await voice.stopListening();
-              await processMessage(words, liveTurn: true);
-            });
-          } else if (isFinal && mounted && liveConversation &&
-              !_liveTurnSubmitted) {
-            Future.delayed(const Duration(milliseconds: 350), () async {
-              if (mounted && liveConversation && !busy &&
-                  !_liveTurnSubmitted) {
-                await voice.stopListening();
-                await listenForLiveTurn();
-              }
-            });
+          if (isFinal) {
+            _scheduleLiveRestart();
           }
         },
         onSoundLevel: (level) {
-          if (!mounted) return;
+          if (!mounted ||
+              !liveConversation ||
+              generation != _liveListenGeneration) {
+            return;
+          }
+
+          final normalizedLevel =
+              ((level + 2) / 12).clamp(0.0, 1.0).toDouble();
+
+          if (normalizedLevel > 0.22) {
+            _liveSilenceTimer?.cancel();
+          }
+
           setState(() {
-            soundLevel = ((level + 2) / 12).clamp(0.0, 1.0).toDouble();
+            soundLevel = normalizedLevel;
           });
         },
       );
 
-      if (!mounted) return;
-
-      if (!liveConversation) {
+      if (!mounted || !liveConversation) {
         await voice.stopListening();
         return;
       }
 
-      if (!started) {
+      if (started) {
+        _liveRecoveryAttempts = 0;
+        return;
+      }
+
+      _liveRecoveryAttempts++;
+
+      if (_liveRecoveryAttempts <= 4) {
         setState(() {
-          liveConversation = false;
+          error = 'Reconnecting speech recognition...';
+        });
+        _scheduleLiveRestart();
+      } else {
+        setState(() {
+          error =
+              'Speech recognition could not reconnect. Check microphone permission and Android speech services.';
           state = VoiceState.idle;
-          error = 'Microphone unavailable. Check microphone permission and Android speech services.';
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (!mounted || !liveConversation) return;
+
+      _liveRecoveryAttempts++;
+
+      if (_liveRecoveryAttempts <= 4) {
         setState(() {
-          liveConversation = false;
+          error = 'Reconnecting speech recognition...';
+        });
+        _scheduleLiveRestart();
+      } else {
+        setState(() {
+          error = 'Could not restart speech recognition: $e';
           state = VoiceState.idle;
-          error = 'Could not start live listening: $e';
         });
       }
     }
@@ -263,6 +419,9 @@ final List<Map<String, String>> voiceMessages = [];
     final message = text.trim();
     if (!mounted || busy || message.isEmpty) return;
 
+    _liveSilenceTimer?.cancel();
+    _liveRestartTimer?.cancel();
+
     setState(() {
       busy = true;
       state = VoiceState.thinking;
@@ -272,27 +431,14 @@ final List<Map<String, String>> voiceMessages = [];
       soundLevel = 0;
     });
 
-    final responseBuffer = StringBuffer();
-    final phraseBuffer = StringBuffer();
-    Future<void> speechQueue = Future<void>.value();
+    final abortController = liveTurn ? Completer<void>() : null;
 
-    void queuePhrase(String phrase) {
-      final clean = phrase.trim();
-      if (clean.isEmpty) return;
-
-      speechQueue = speechQueue.then((_) async {
-        if (!mounted) return;
-        if (liveTurn && !liveConversation) return;
-        if (!liveTurn && !autoSpeak) return;
-
-        setState(() => state = VoiceState.speaking);
-        await voice.speak(clean);
-
-        if (mounted && liveConversation) {
-          setState(() => state = VoiceState.thinking);
-        }
-      });
+    if (liveTurn) {
+      _liveResponseCancelled = false;
+      _liveResponseAbort = abortController;
     }
+
+    final responseBuffer = StringBuffer();
 
     try {
       final memories = await store.loadMemories();
@@ -306,29 +452,19 @@ final List<Map<String, String>> voiceMessages = [];
         messages,
         memories: memories,
         mode: 'companion',
+        abortTrigger: abortController?.future,
       )) {
         if (!mounted) return;
+        if (liveTurn && _liveResponseCancelled) return;
 
         responseBuffer.write(fragment);
-        phraseBuffer.write(fragment);
-
-        final current = phraseBuffer.toString();
-        final parts = current.split(RegExp(r'(?<=[.!?])\s+'));
-
-        if (parts.length > 1) {
-          for (final phrase in parts.take(parts.length - 1)) {
-            queuePhrase(phrase);
-          }
-
-          phraseBuffer
-            ..clear()
-            ..write(parts.last);
-        }
 
         setState(() {
           reply = responseBuffer.toString();
         });
       }
+
+      if (liveTurn && _liveResponseCancelled) return;
 
       final response = responseBuffer.toString().trim();
 
@@ -343,8 +479,13 @@ final List<Map<String, String>> voiceMessages = [];
         ..add({'role': 'assistant', 'content': response});
 
       if ((autoSpeak || liveTurn) && response.isNotEmpty) {
-        queuePhrase(phraseBuffer.toString());
-        await speechQueue;
+        if (liveTurn && _liveResponseCancelled) return;
+
+        setState(() {
+          state = VoiceState.speaking;
+        });
+
+        await voice.speak(response);
       }
 
       if (mounted) {
@@ -355,7 +496,7 @@ final List<Map<String, String>> voiceMessages = [];
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && !(liveTurn && _liveResponseCancelled)) {
         setState(() {
           error = e is AiServiceException
               ? e.message
@@ -363,6 +504,10 @@ final List<Map<String, String>> voiceMessages = [];
         });
       }
     } finally {
+      if (liveTurn && identical(_liveResponseAbort, abortController)) {
+        _liveResponseAbort = null;
+      }
+
       if (mounted) {
         setState(() {
           busy = false;
@@ -371,13 +516,27 @@ final List<Map<String, String>> voiceMessages = [];
       }
 
       if (liveTurn && mounted && liveConversation) {
-        await Future.delayed(const Duration(milliseconds: 200));
-        await listenForLiveTurn();
+        _liveCommitted = '';
+        _liveCurrent = '';
+        _liveTurnSubmitted = false;
+        _liveSilenceTimer?.cancel();
+
+        await Future.delayed(const Duration(milliseconds: 300));
+
+        if (mounted && liveConversation) {
+          await listenForLiveTurn();
+        }
       }
     }
   }
 
   Future<void> stopSpeaking() async {
+    if (liveConversation && busy) {
+      _cancelLiveResponse();
+      await voice.stopSpeaking();
+      return;
+    }
+
     await voice.stopSpeaking();
     if (mounted) setState(() => state = VoiceState.idle);
   }
@@ -665,7 +824,7 @@ final List<Map<String, String>> voiceMessages = [];
                     const SizedBox(height: 9),
                     TextField(
                       controller: draftController,
-                      enabled: !busy,
+                      enabled: !busy && !liveConversation,
                       minLines: 2,
                       maxLines: 5,
                       onChanged: (value) {
@@ -687,24 +846,26 @@ final List<Map<String, String>> voiceMessages = [];
                         contentPadding: EdgeInsets.zero,
                       ),
                     ),
-                    const SizedBox(height: 14),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: ElevatedButton.icon(
-                        onPressed: busy ||
-                                draftController.text.trim().isEmpty
-                            ? null
-                            : () => processMessage(
-                                  draftController.text.trim(),
-                                ),
-                        icon: const Icon(Icons.send_rounded, size: 17),
-                        label: const Text('Send to TIVA'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: TivaColors.cyan,
-                          foregroundColor: Colors.black,
+                    if (!liveConversation) ...[
+                      const SizedBox(height: 14),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: ElevatedButton.icon(
+                          onPressed: busy ||
+                                  draftController.text.trim().isEmpty
+                              ? null
+                              : () => processMessage(
+                                    draftController.text.trim(),
+                                  ),
+                          icon: const Icon(Icons.send_rounded, size: 17),
+                          label: const Text('Send to TIVA'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: TivaColors.cyan,
+                            foregroundColor: Colors.black,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                     if (reply.isNotEmpty) ...[
                       const SizedBox(height: 16),
                       Divider(color: Colors.white.withValues(alpha: .12)),

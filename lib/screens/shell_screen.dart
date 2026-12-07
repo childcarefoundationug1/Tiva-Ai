@@ -43,6 +43,58 @@ class _ShellScreenState extends State<ShellScreen> {
     });
   }
 
+  void startNewChat() {
+    openPage(1);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      chatKey.currentState?.startNewChat();
+    });
+  }
+
+  void openHomeVoiceInput() {
+    openPage(1);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      chatKey.currentState?.toggleListening();
+    });
+  }
+
+  void showAttachmentInfo() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: TivaColors.surface,
+        title: const Text('Attachments'),
+        content: const Text(
+          'File and image attachments are not available in this build yet.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void showUpgradeInfo() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: TivaColors.surface,
+        title: const Text('TIVA Upgrade'),
+        content: const Text(
+          'Upgrade plans and subscriptions have not been connected yet.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void showMenu() {
     showModalBottomSheet<void>(
       context: context,
@@ -64,11 +116,35 @@ class _ShellScreenState extends State<ShellScreen> {
               ),
               const SizedBox(height: 14),
               _MenuEntry(
+                icon: Icons.home_outlined,
+                label: 'Home',
+                onTap: () {
+                  Navigator.pop(context);
+                  openPage(0);
+                },
+              ),
+              _MenuEntry(
                 icon: Icons.chat_outlined,
                 label: 'Chat',
                 onTap: () {
                   Navigator.pop(context);
                   openPage(1);
+                },
+              ),
+              _MenuEntry(
+                icon: Icons.graphic_eq_rounded,
+                label: 'Voice',
+                onTap: () {
+                  Navigator.pop(context);
+                  openPage(2);
+                },
+              ),
+              _MenuEntry(
+                icon: Icons.more_horiz_rounded,
+                label: 'More',
+                onTap: () {
+                  Navigator.pop(context);
+                  openPage(7);
                 },
               ),
               _MenuEntry(
@@ -114,6 +190,9 @@ class _ShellScreenState extends State<ShellScreen> {
       HomeScreen(
         controller: homeController,
         onSendPrompt: sendHomePrompt,
+        onAddAction: showAttachmentInfo,
+        onVoiceInput: openHomeVoiceInput,
+        onVoiceMode: () => openPage(2),
       ),
       ChatScreen(key: chatKey),
       const VoiceScreen(),
@@ -133,7 +212,8 @@ class _ShellScreenState extends State<ShellScreen> {
             children: [
               _TopBar(
                 onMenu: showMenu,
-                onProfile: () => openPage(6),
+                onUpgrade: showUpgradeInfo,
+                onNewChat: startNewChat,
               ),
               Expanded(
                 child: IndexedStack(
@@ -145,51 +225,20 @@ class _ShellScreenState extends State<ShellScreen> {
           ),
         ),
       ),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Container(
-          decoration: const BoxDecoration(
-            color: TivaColors.background,
-            border: Border(
-              top: BorderSide(color: Color(0xFF202020)),
-            ),
-          ),
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-          child: Row(
-            children: [
-              _NavItem(
-                icon: Icons.home_rounded,
-                label: 'Home',
-                selected: selectedDestination == 0,
-                onTap: () => openPage(0),
-              ),
-              _NavItem(
-                icon: Icons.graphic_eq_rounded,
-                label: 'Voice',
-                selected: selectedDestination == 1,
-                onTap: () => openPage(2),
-              ),
-              _NavItem(
-                icon: Icons.grid_view_rounded,
-                label: 'More',
-                selected: selectedDestination == 2,
-                onTap: () => openPage(7),
-              ),
-            ],
-          ),
-        ),
-      ),
+
     );
   }
 }
 
 class _TopBar extends StatelessWidget {
   final VoidCallback onMenu;
-  final VoidCallback onProfile;
+  final VoidCallback onUpgrade;
+  final VoidCallback onNewChat;
 
   const _TopBar({
     required this.onMenu,
-    required this.onProfile,
+    required this.onUpgrade,
+    required this.onNewChat,
   });
 
   @override
@@ -198,73 +247,49 @@ class _TopBar extends StatelessWidget {
       height: 58,
       child: Row(
         children: [
-          IconButton(
-            onPressed: onMenu,
-            icon: const Icon(Icons.menu_rounded),
-            tooltip: 'Menu',
-          ),
-          const Spacer(),
-          const Text(
-            'TIVA',
-            style: TextStyle(
-              fontSize: 19,
-              fontWeight: FontWeight.w900,
-              letterSpacing: 3,
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: IconButton(
+                onPressed: onMenu,
+                icon: const Icon(Icons.menu_rounded),
+                tooltip: 'Menu',
+              ),
             ),
           ),
-          const Spacer(),
-          IconButton(
-            onPressed: onProfile,
-            icon: const Icon(Icons.account_circle_outlined),
-            tooltip: 'Profile and settings',
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _NavItem extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _NavItem({
-    required this.icon,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 7),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                size: 22,
-                color: selected ? TivaColors.mint : TivaColors.muted,
-              ),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
-                  color: selected ? TivaColors.mint : TivaColors.muted,
+          Material(
+            color: TivaColors.surface,
+            borderRadius: BorderRadius.circular(22),
+            child: InkWell(
+              onTap: onUpgrade,
+              borderRadius: BorderRadius.circular(22),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.auto_awesome_rounded,
+                        size: 15, color: TivaColors.mint),
+                    SizedBox(width: 6),
+                    Text('Upgrade',
+                        style: TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w800)),
+                  ],
                 ),
               ),
-            ],
+            ),
           ),
-        ),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: IconButton(
+                onPressed: onNewChat,
+                icon: const Icon(Icons.edit_outlined),
+                tooltip: 'New chat',
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
