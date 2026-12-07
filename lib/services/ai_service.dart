@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 
 /// Configure with --dart-define=TIVA_API_BASE_URL=...
@@ -11,22 +12,84 @@ class AiService {
 
   static const String _baseUrl = String.fromEnvironment(
     'TIVA_API_BASE_URL',
-    defaultValue: 'http://127.0.0.1:8765',
+    defaultValue: '',
   );
+
+  Uri _endpoint(String path) {
+    final base = _baseUrl.trim();
+
+    if (base.isEmpty) {
+      throw AiServiceException(
+        'TIVA Cloud API address has not been configured.',
+      );
+    }
+
+    final uri = Uri.tryParse(base);
+
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty) {
+      throw AiServiceException(
+        'TIVA Cloud API must use a valid HTTPS address.',
+      );
+    }
+
+    return uri.resolve(path);
+  }
+
+  Future<Map<String, String>> _authenticatedHeaders() async {
+    final user = FirebaseAuth.instance.currentUser;
+
+    if (user == null) {
+      throw AiServiceException(
+        'Please sign in to your TIVA AI account first.',
+      );
+    }
+
+    final token = await user.getIdToken();
+
+    if (token == null || token.isEmpty) {
+      throw AiServiceException(
+        'Could not obtain your Firebase authentication token.',
+      );
+    }
+
+    return {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer $token',
+    };
+  }
+
+  String _readErrorMessage(String body, String fallback) {
+    try {
+      final decoded = jsonDecode(body);
+
+      if (decoded is Map) {
+        if (decoded['error'] is String) {
+          return decoded['error'] as String;
+        }
+
+        if (decoded['detail'] is String) {
+          return decoded['detail'] as String;
+        }
+      }
+    } catch (_) {}
+
+    return fallback;
+  }
 
   Future<String> sendMessage(
     List<Map<String, String>> messages, {
     List<String> memories = const [],
     String mode = 'companion',
   }) async {
-    final uri = Uri.parse('$_baseUrl/v1/chat');
+    final uri = _endpoint('/v1/chat');
+    final headers = await _authenticatedHeaders();
 
     final response = await _client
         .post(
           uri,
-          headers: const {
-            'Content-Type': 'application/json',
-          },
+          headers: headers,
           body: jsonEncode({
             'messages': messages,
             'memories': memories.take(30).toList(),
@@ -36,16 +99,10 @@ class AiService {
         .timeout(const Duration(seconds: 100));
 
     if (response.statusCode != 200) {
-      var message =
-          'AI service returned HTTP ${response.statusCode}.';
-
-      try {
-        final body = jsonDecode(response.body);
-
-        if (body is Map && body['detail'] is String) {
-          message = body['detail'] as String;
-        }
-      } catch (_) {}
+      final message = _readErrorMessage(
+        response.body,
+        'AI service returned HTTP ${response.statusCode}.',
+      );
 
       throw AiServiceException(message);
     }
@@ -66,11 +123,12 @@ class AiService {
     List<String> memories = const [],
     String mode = 'companion',
   }) async* {
+    final headers = await _authenticatedHeaders();
     final request = http.Request(
       'POST',
-      Uri.parse('$_baseUrl/v1/chat/stream'),
+      _endpoint('/v1/chat/stream'),
     )
-      ..headers['Content-Type'] = 'application/json'
+      ..headers.addAll(headers)
       ..headers['Accept'] = 'text/event-stream'
       ..body = jsonEncode({
         'messages': messages,
@@ -84,14 +142,10 @@ class AiService {
 
     if (response.statusCode != 200) {
       final body = await response.stream.bytesToString();
-      var message = 'AI streaming service returned HTTP ${response.statusCode}.';
-
-      try {
-        final decoded = jsonDecode(body);
-        if (decoded is Map && decoded['detail'] is String) {
-          message = decoded['detail'] as String;
-        }
-      } catch (_) {}
+      final message = _readErrorMessage(
+        body,
+        'AI streaming service returned HTTP ${response.statusCode}.',
+      );
 
       throw AiServiceException(message);
     }

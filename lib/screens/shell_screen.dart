@@ -4,7 +4,6 @@ import '../widgets/glass_panel.dart';
 import 'home_screen.dart';
 import 'chat_screen.dart';
 import 'voice_screen.dart';
-import 'feature_screen.dart';
 import 'memory_screen.dart';
 import 'more_screen.dart';
 import 'settings_screen.dart';
@@ -12,81 +11,229 @@ import 'developer_screen.dart';
 
 class ShellScreen extends StatefulWidget {
   const ShellScreen({super.key});
+
   @override
   State<ShellScreen> createState() => _ShellScreenState();
 }
 
 class _ShellScreenState extends State<ShellScreen> {
   int index = 0;
-  static const titles = ['Home', 'Chat', 'Voice', 'Jokes & Fun', 'Memory', 'Projects', 'Settings', 'More', 'Developer Studio'];
-  int get selectedDestination => index == 0 ? 0 : index == 1 ? 1 : index == 2 ? 2 : index == 3 ? 3 : 4;
-  void openPage(int page) => setState(() => index = page);
+
+  final chatKey = GlobalKey<ChatScreenState>();
+  final homeController = TextEditingController();
+
+  static const titles = [
+    'Home',
+    'Chat',
+    'Voice',
+    '',
+    'Memory',
+    '',
+    'Settings',
+    'More',
+    'Developer Studio',
+  ];
+
+  int get selectedDestination {
+    if (index == 2) return 1;
+    if (index == 7) return 2;
+    return 0;
+  }
+
+  void openPage(int page) {
+    setState(() => index = page);
+  }
+
+  void sendHomePrompt(String text) {
+    if (text.trim().isEmpty) return;
+
+    homeController.clear();
+    openPage(1);
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      chatKey.currentState?.submitPrompt(text);
+    });
+  }
+
+  void showMenu() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: TivaColors.surface,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'TIVA MENU',
+                style: TextStyle(
+                  color: TivaColors.mint,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 2,
+                ),
+              ),
+              const SizedBox(height: 14),
+              _MenuEntry(
+                icon: Icons.chat_outlined,
+                label: 'Chat',
+                onTap: () {
+                  Navigator.pop(context);
+                  openPage(1);
+                },
+              ),
+              _MenuEntry(
+                icon: Icons.psychology_alt_outlined,
+                label: 'Memory',
+                onTap: () {
+                  Navigator.pop(context);
+                  openPage(4);
+                },
+              ),
+              _MenuEntry(
+                icon: Icons.developer_mode_outlined,
+                label: 'Developer Studio',
+                onTap: () {
+                  Navigator.pop(context);
+                  openPage(8);
+                },
+              ),
+              _MenuEntry(
+                icon: Icons.settings_outlined,
+                label: 'Settings',
+                onTap: () {
+                  Navigator.pop(context);
+                  openPage(6);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    homeController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final pages = <Widget>[
-      HomeScreen(onOpen: openPage),
-      const ChatScreen(),
+      HomeScreen(
+        controller: homeController,
+        onSendPrompt: sendHomePrompt,
+      ),
+      ChatScreen(key: chatKey),
       const VoiceScreen(),
-      const FeatureScreen(title: 'Jokes & Fun', subtitle: 'Open Chat and select Jokes & Fun mode for AI-generated humour. A working local AI backend is required.', icon: Icons.sentiment_very_satisfied_rounded),
+      const SizedBox.shrink(),
       const MemoryScreen(),
-      const FeatureScreen(title: 'Projects', subtitle: 'Your coding and creative project workspace is planned for a later stage.', icon: Icons.folder_open_rounded),
+      const SizedBox.shrink(),
       const SettingsScreen(),
       MoreScreen(onOpen: openPage),
       const DeveloperScreen(),
     ];
 
     return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: TivaBackdrop(child: SafeArea(child: Column(children: [
-        _TopBar(title: titles[index]),
-        Expanded(child: IndexedStack(index: index, children: pages)),
-      ]))),
-      bottomNavigationBar: SafeArea(top: false, child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 5, 12, 9),
-        child: GlassPanel(padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 7),
-          radius: BorderRadius.circular(25), blur: 22, glow: true,
-          child: Row(children: [
-            _NavItem(icon: Icons.home_rounded, label: 'Home', selected: selectedDestination == 0, onTap: () => openPage(0)),
-            _NavItem(icon: Icons.chat_bubble_outline_rounded, label: 'Chat', selected: selectedDestination == 1, onTap: () => openPage(1)),
-            _NavItem(icon: Icons.mic_none_rounded, label: 'Voice', selected: selectedDestination == 2, onTap: () => openPage(2)),
-            _NavItem(icon: Icons.sentiment_satisfied_alt_rounded, label: 'Fun', selected: selectedDestination == 3, onTap: () => openPage(3)),
-            _NavItem(icon: Icons.grid_view_rounded, label: 'More', selected: selectedDestination == 4, onTap: () => openPage(7)),
-          ]),
+      backgroundColor: TivaColors.background,
+      body: TivaBackdrop(
+        child: SafeArea(
+          child: Column(
+            children: [
+              _TopBar(
+                onMenu: showMenu,
+                onProfile: () => openPage(6),
+              ),
+              Expanded(
+                child: IndexedStack(
+                  index: index,
+                  children: pages,
+                ),
+              ),
+            ],
+          ),
         ),
-      )),
+      ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Container(
+          decoration: const BoxDecoration(
+            color: TivaColors.background,
+            border: Border(
+              top: BorderSide(color: Color(0xFF202020)),
+            ),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+          child: Row(
+            children: [
+              _NavItem(
+                icon: Icons.home_rounded,
+                label: 'Home',
+                selected: selectedDestination == 0,
+                onTap: () => openPage(0),
+              ),
+              _NavItem(
+                icon: Icons.graphic_eq_rounded,
+                label: 'Voice',
+                selected: selectedDestination == 1,
+                onTap: () => openPage(2),
+              ),
+              _NavItem(
+                icon: Icons.grid_view_rounded,
+                label: 'More',
+                selected: selectedDestination == 2,
+                onTap: () => openPage(7),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
 
 class _TopBar extends StatelessWidget {
-  final String title;
-  const _TopBar({required this.title});
+  final VoidCallback onMenu;
+  final VoidCallback onProfile;
+
+  const _TopBar({
+    required this.onMenu,
+    required this.onProfile,
+  });
+
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(17, 10, 17, 8),
-    child: GlassPanel(padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-      radius: BorderRadius.circular(22), blur: 18,
-      child: Row(children: [
-        Container(width: 40, height: 40, decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(14),
-          gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
-            colors: [TivaColors.purple, Color(0xFF456DFF), TivaColors.cyan]),
-          boxShadow: [BoxShadow(color: TivaColors.purple.withValues(alpha: .38), blurRadius: 15)]),
-          child: const Center(child: Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 23))),
-        const SizedBox(width: 11),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('TIVA AI', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.4, fontSize: 16)),
-          Text(title.toUpperCase(), style: const TextStyle(fontSize: 9, color: TivaColors.muted, letterSpacing: 1.5)),
-        ])),
-        Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(color: Colors.white.withValues(alpha: .07), borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.white.withValues(alpha: .14))),
-          child: const Row(children: [Icon(Icons.circle, size: 7, color: TivaColors.cyan), SizedBox(width: 6),
-            Text('Local app', style: TextStyle(fontSize: 10, color: TivaColors.muted))])),
-      ]),
-    ),
-  );
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 58,
+      child: Row(
+        children: [
+          IconButton(
+            onPressed: onMenu,
+            icon: const Icon(Icons.menu_rounded),
+            tooltip: 'Menu',
+          ),
+          const Spacer(),
+          const Text(
+            'TIVA',
+            style: TextStyle(
+              fontSize: 19,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 3,
+            ),
+          ),
+          const Spacer(),
+          IconButton(
+            onPressed: onProfile,
+            icon: const Icon(Icons.account_circle_outlined),
+            tooltip: 'Profile and settings',
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _NavItem extends StatelessWidget {
@@ -94,21 +241,68 @@ class _NavItem extends StatelessWidget {
   final String label;
   final bool selected;
   final VoidCallback onTap;
-  const _NavItem({required this.icon, required this.label, required this.selected, required this.onTap});
+
+  const _NavItem({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
   @override
-  Widget build(BuildContext context) => Expanded(child: InkWell(
-    borderRadius: BorderRadius.circular(17), onTap: onTap,
-    child: AnimatedContainer(duration: const Duration(milliseconds: 220), curve: Curves.easeOut,
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      decoration: BoxDecoration(borderRadius: BorderRadius.circular(17),
-        gradient: selected ? LinearGradient(colors: [TivaColors.purple.withValues(alpha: .36), TivaColors.cyan.withValues(alpha: .12)]) : null,
-        border: selected ? Border.all(color: TivaColors.cyan.withValues(alpha: .25)) : null,
-        boxShadow: selected ? [BoxShadow(color: TivaColors.purple.withValues(alpha: .16), blurRadius: 14)] : null),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Icon(icon, size: 21, color: selected ? TivaColors.cyan : TivaColors.muted),
-        const SizedBox(height: 4), Text(label, style: TextStyle(fontSize: 9, fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
-          color: selected ? TivaColors.text : TivaColors.muted)),
-      ]),
-    ),
-  ));
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 22,
+                color: selected ? TivaColors.mint : TivaColors.muted,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+                  color: selected ? TivaColors.mint : TivaColors.muted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MenuEntry extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _MenuEntry({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      onTap: onTap,
+      leading: Icon(icon, color: TivaColors.mint),
+      title: Text(label),
+      trailing: const Icon(
+        Icons.chevron_right_rounded,
+        color: TivaColors.muted,
+      ),
+    );
+  }
 }

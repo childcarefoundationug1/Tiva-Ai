@@ -27,4 +27,10 @@ backups/
 .env
 .env.*
 *.env
-groq.env\n# Local TIVA safety backups\n.tiva_backups/\n*.before-*\n
+groq.env
+
+# Local TIVA safety backups
+.tiva_backups/
+*.before-*
+*.bak
+*.design-backup-*

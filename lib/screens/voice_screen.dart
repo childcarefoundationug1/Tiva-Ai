@@ -444,11 +444,20 @@ final List<Map<String, String>> voiceMessages = [];
                     child: Transform.scale(
                       scale: pulse,
                       child: SizedBox(
-                        width: globeSize + 35,
+                        width: constraints.maxWidth - 40,
                         height: globeSize + 35,
                         child: Stack(
                           alignment: Alignment.center,
                           children: [
+                            Positioned.fill(
+                              child: CustomPaint(
+                                painter: _VoiceWavePainter(
+                                  level: listening ? soundLevel : 0.0,
+                                  phase: wave,
+                                  orbRadius: globeSize / 2,
+                                ),
+                              ),
+                            ),
                             for (int i = 0; i < 3; i++)
                               Transform.scale(
                                 scale: 1 + i * .17 +
@@ -476,11 +485,11 @@ final List<Map<String, String>> voiceMessages = [];
                                   center: const Alignment(-.35, -.4),
                                   radius: 1.05,
                                   colors: [
-                                    const Color(0xFFB8F7FF).withValues(alpha: .75),
+                                    const Color(0xFFBFFFF0).withValues(alpha: .75),
                                     TivaColors.cyan.withValues(alpha: .48),
                                     TivaColors.purple.withValues(alpha: .72),
-                                    const Color(0xFF11163F),
-                                    const Color(0xFF080B20),
+                                    const Color(0xFF10251D),
+                                    const Color(0xFF050B08),
                                   ],
                                   stops: const [0, .17, .43, .76, 1],
                                 ),
@@ -525,7 +534,7 @@ final List<Map<String, String>> voiceMessages = [];
                                     ),
                                     Center(
                                       child: Icon(
-                                        Icons.auto_awesome_rounded,
+                                        Icons.graphic_eq_rounded,
                                         size: globeSize * .25,
                                         color: Colors.white.withValues(alpha: .9),
                                       ),
@@ -601,7 +610,7 @@ final List<Map<String, String>> voiceMessages = [];
                     gradient: const LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
-                      colors: [TivaColors.purple, Color(0xFF526BFF), TivaColors.cyan],
+                      colors: [TivaColors.purple, Color(0xFF8FFFD0), TivaColors.cyan],
                     ),
                     border: Border.all(
                       color: Colors.white.withValues(alpha: .5),
@@ -755,5 +764,59 @@ final List<Map<String, String>> voiceMessages = [];
         );
       },
     );
+  }
+}
+
+
+class _VoiceWavePainter extends CustomPainter {
+  final double level;
+  final double phase;
+  final double orbRadius;
+
+  const _VoiceWavePainter({
+    required this.level,
+    required this.phase,
+    required this.orbRadius,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final centerX = size.width / 2;
+    final centerY = size.height / 2;
+    final available = centerX - orbRadius - 5;
+
+    if (available <= 2) return;
+
+    final paint = Paint()
+      ..color = TivaColors.mint.withValues(alpha: .95)
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round;
+
+    for (int side in [-1, 1]) {
+      for (int i = 0; i < 16; i++) {
+        final progress = (i + 1) / 16;
+        final x = centerX +
+            side * (orbRadius + 5 + progress * available);
+
+        final envelope = math.pow(1 - progress, .55).toDouble();
+        final movement =
+            .35 + .65 * ((math.sin(phase * 2 + i * .7) + 1) / 2);
+
+        final height = 2.0 + level * 45 * envelope * movement;
+
+        canvas.drawLine(
+          Offset(x, centerY - height / 2),
+          Offset(x, centerY + height / 2),
+          paint,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _VoiceWavePainter oldDelegate) {
+    return oldDelegate.level != level ||
+        oldDelegate.phase != phase ||
+        oldDelegate.orbRadius != orbRadius;
   }
 }

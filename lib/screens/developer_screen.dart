@@ -423,7 +423,7 @@ class _DeveloperScreenState extends State<DeveloperScreen> {
   }
 
   Widget _findingCard(Map<String, dynamic> finding) {
-    final severity = finding['severity']?.toString() ?? 'INFO';
+    final severity = (finding['severity']?.toString() ?? 'INFO').toUpperCase();
     final color = _statusColor(
       severity == 'ERROR'
           ? 'failed'

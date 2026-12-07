@@ -4,12 +4,14 @@ publish_to: 'none'
 version: 1.0.0+4
 
 environment:
-  sdk: '>=3.3.0 <4.0.0'
+  sdk: '>=3.12.0 <4.0.0'
 
 dependencies:
   flutter:
     sdk: flutter
   http: ^1.2.2
+  firebase_core: ^5.2.0
+  firebase_auth: ^7.1.0
   shared_preferences: ^2.3.2
   speech_to_text: ^7.0.0
   flutter_tts: ^4.2.0
@@ -27,6 +29,6 @@ flutter_launcher_icons:
   android: true
   ios: false
   image_path: assets/icon/tiva_icon.png
-  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_background: "#000000"
   adaptive_icon_foreground: assets/icon/tiva_icon.png
   min_sdk_android: 21

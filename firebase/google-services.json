@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "705764200474",
+    "project_id": "tiva-ai-a9bca",
+    "storage_bucket": "tiva-ai-a9bca.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:705764200474:android:423f7f5f8dc2ebd93f01a3",
+        "android_client_info": {
+          "package_name": "com.example.tiva_ai"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCIjmCr02aTXDE2PU1WjNyUL_MW1uhrh84"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

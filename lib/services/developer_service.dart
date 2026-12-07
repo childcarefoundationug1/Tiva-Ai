@@ -2,7 +2,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-/// Retrieves real project diagnostics from the TIVA Python backend.
+/// Retrieves real service health from the TIVA Cloudflare Worker.
+/// It does not claim to inspect source files stored on the user's device.
 class DeveloperService {
   DeveloperService({http.Client? client})
       : _client = client ?? http.Client();
@@ -11,39 +12,107 @@ class DeveloperService {
 
   static const String _baseUrl = String.fromEnvironment(
     'TIVA_API_BASE_URL',
-    defaultValue: 'http://127.0.0.1:8765',
+    defaultValue: '',
   );
 
   Future<Map<String, dynamic>> getDiagnostics() async {
-    final uri = Uri.parse('$_baseUrl/v1/developer/diagnostics');
+    final base = _baseUrl.trim();
+
+    if (base.isEmpty) {
+      throw DeveloperServiceException(
+        'TIVA Cloud API address has not been configured.',
+      );
+    }
+
+    final uri = Uri.tryParse(base);
+
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+      throw DeveloperServiceException(
+        'TIVA Cloud API must use a valid HTTPS address.',
+      );
+    }
 
     try {
       final response = await _client
-          .get(uri, headers: const {'Accept': 'application/json'})
-          .timeout(const Duration(seconds: 100));
-
-      final dynamic decoded = jsonDecode(response.body);
+          .get(
+            uri.resolve('/health'),
+            headers: const {'Accept': 'application/json'},
+          )
+          .timeout(const Duration(seconds: 30));
 
       if (response.statusCode != 200) {
-        final detail = decoded is Map && decoded['detail'] is String
-            ? decoded['detail'] as String
-            : 'Diagnostics request failed with HTTP ${response.statusCode}.';
-
-        throw DeveloperServiceException(detail);
-      }
-
-      if (decoded is! Map<String, dynamic>) {
         throw DeveloperServiceException(
-          'The diagnostics backend returned an invalid report.',
+          'Cloud health check returned HTTP ${response.statusCode}.',
         );
       }
 
-      return decoded;
+      final dynamic decoded = jsonDecode(response.body);
+
+      if (decoded is! Map<String, dynamic> ||
+          decoded['success'] != true) {
+        throw DeveloperServiceException(
+          'The Cloudflare Worker returned an invalid health report.',
+        );
+      }
+
+      final aiConnected = decoded['ai'] == 'connected';
+      final serviceOnline = decoded['status'] == 'online';
+
+      final analysis = <Map<String, dynamic>>[
+        {
+          'severity': serviceOnline ? 'information' : 'warning',
+          'category': 'cloud_api',
+          'message': serviceOnline
+              ? 'TIVA Cloud API is online.'
+              : 'TIVA Cloud API is not reporting an online status.',
+        },
+        {
+          'severity': aiConnected ? 'information' : 'warning',
+          'category': 'workers_ai',
+          'message': aiConnected
+              ? 'Workers AI binding is connected.'
+              : 'Workers AI binding is not connected.',
+        },
+        {
+          'severity': 'information',
+          'category': 'project_diagnostics',
+          'message':
+              'Local source files have not been inspected by this cloud health check.',
+        },
+      ];
+
+      return {
+        'status': serviceOnline && aiConnected
+            ? 'healthy'
+            : 'attention_required',
+        'version': decoded['version']?.toString() ?? 'unknown',
+        'summary': {
+          'errors': 0,
+          'warnings': (serviceOnline ? 0 : 1) +
+              (aiConnected ? 0 : 1),
+          'information': analysis.length,
+        },
+        'github_actions': {
+          'status': 'unverified',
+          'matches_local_commit': null,
+          'run_id': null,
+          'tested_commit': null,
+        },
+        'analysis': analysis,
+        'cloud': {
+          'service': decoded['service']?.toString() ?? 'unknown',
+          'status': decoded['status']?.toString() ?? 'unknown',
+          'ai': decoded['ai']?.toString() ?? 'unknown',
+          'model': decoded['model']?.toString() ?? 'unknown',
+          'authentication':
+              decoded['authentication']?.toString() ?? 'unknown',
+        },
+      };
     } on DeveloperServiceException {
       rethrow;
     } catch (error) {
       throw DeveloperServiceException(
-        'Could not connect to the TIVA diagnostics backend: $error',
+        'Could not retrieve TIVA Cloud health: $error',
       );
     }
   }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/local_store.dart';
 import '../theme/tiva_theme.dart';
@@ -86,6 +87,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       const SnackBar(content: Text('Local chat history and memory notes cleared.')));
   }
 
+  Future<void> _signOut() async {
+    try {
+      await FirebaseAuth.instance.signOut();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to sign out. Please try again.')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (loading) return const Center(child: CircularProgressIndicator());
@@ -96,6 +108,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 6),
         const Text('Personalize how TIVA works on this device.',
             style: TextStyle(color: TivaColors.muted)),
+        const SizedBox(height: 22),
+        const Text('ACCOUNT', style: TextStyle(
+            color: TivaColors.cyan,
+            letterSpacing: 1.4,
+            fontSize: 10,
+            fontWeight: FontWeight.w800)),
+        const SizedBox(height: 10),
+        StreamBuilder<User?>(
+          stream: FirebaseAuth.instance.authStateChanges(),
+          builder: (context, snapshot) {
+            final user = snapshot.data ?? FirebaseAuth.instance.currentUser;
+
+            return GlassPanel(
+              padding: EdgeInsets.zero,
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(
+                      Icons.account_circle_outlined,
+                      color: TivaColors.mint,
+                    ),
+                    title: Text(user?.email ?? 'TIVA account'),
+                    subtitle: Text(
+                      user == null ? 'Not signed in' : 'Account active',
+                      style: const TextStyle(color: TivaColors.muted),
+                    ),
+                  ),
+                  if (user != null)
+                    ListTile(
+                      leading: const Icon(
+                        Icons.logout_rounded,
+                        color: Colors.redAccent,
+                      ),
+                      title: const Text('Sign out'),
+                      onTap: _signOut,
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
         const SizedBox(height: 22),
         const Text('PERSONALIZATION', style: TextStyle(color: TivaColors.cyan,
             letterSpacing: 1.4, fontSize: 10, fontWeight: FontWeight.w800)),

@@ -14,10 +14,10 @@ class _ChatMessage {
 class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key});
   @override
-  State<ChatScreen> createState() => _ChatScreenState();
+  ChatScreenState createState() => ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class ChatScreenState extends State<ChatScreen> {
   final controller = TextEditingController();
   final scrollController = ScrollController();
   final service = AiService();
@@ -107,6 +107,12 @@ class _ChatScreenState extends State<ChatScreen> {
     );
     if (accepted == true) { await store.addMemory(note); return true; }
     return false;
+  }
+
+  Future<void> submitPrompt(String text) async {
+    if (!mounted || text.trim().isEmpty || sending) return;
+    controller.text = text.trim();
+    await send();
   }
 
   Future<void> send() async {
@@ -353,7 +359,7 @@ class _ChatScreenState extends State<ChatScreen> {
             border: InputBorder.none, enabledBorder: InputBorder.none, focusedBorder: InputBorder.none,
             contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10)))),
         const SizedBox(width: 4),
-        Container(decoration: const BoxDecoration(shape: BoxShape.circle, gradient: LinearGradient(colors: [TivaColors.purple, Color(0xFF456DFF), TivaColors.cyan])),
+        Container(decoration: const BoxDecoration(shape: BoxShape.circle, color: TivaColors.mint),
           child: IconButton(onPressed: sending ? null : send, icon: const Icon(Icons.arrow_upward_rounded, color: Colors.white))),
       ]),
     )),
@@ -387,7 +393,7 @@ class _Bubble extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
         radius: BorderRadius.only(topLeft: const Radius.circular(19), topRight: const Radius.circular(19),
           bottomLeft: Radius.circular(isUser ? 19 : 5), bottomRight: Radius.circular(isUser ? 5 : 19)),
-        tint: isUser ? TivaColors.purple : const Color(0xFF1C3159), blur: 13,
+        tint: isUser ? const Color(0xFF193A30) : TivaColors.surface2, blur: 0,
         child: Text(text, style: const TextStyle(fontSize: 14, height: 1.48)),
       ),
     ),
