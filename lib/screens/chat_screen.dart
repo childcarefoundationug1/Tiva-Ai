@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:flutter/services.dart';
 import '../theme/tiva_theme.dart';
 import '../services/ai_service.dart';
 import '../services/local_store.dart';
@@ -347,6 +349,38 @@ class ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _copyText(String text, {String label = 'Copied to clipboard'}) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(label),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _copyConversation() async {
+    if (messages.isEmpty) return;
+
+    final transcript = messages.map((message) {
+      final speaker = message.role == 'user' ? 'You' : 'TIVA';
+      return '$speaker:\n${message.content}';
+    }).join('\n\n');
+
+    await _copyText(transcript, label: 'Conversation copied');
+  }
+
+  Future<void> _speakText(String text) async {
+    try {
+      await voice.speak(text);
+    } catch (_) {
+      if (mounted) {
+        setState(() => error = 'Text-to-speech is unavailable on this device.');
+      }
+    }
+  }
+
   Future<void> speakLatest() async {
     for (final message in messages.reversed) {
       if (message.role == 'assistant') {
@@ -409,8 +443,9 @@ class ChatScreenState extends State<ChatScreen> {
         GlassIconButton(icon: voiceConversation ? Icons.record_voice_over_rounded : Icons.voice_over_off_rounded,
           tooltip: 'Toggle voice conversation', onTap: () => setState(() => voiceConversation = !voiceConversation)),
         if (messages.isNotEmpty) PopupMenuButton<String>(
-          onSelected: (value) { if (value == 'speak') speakLatest(); if (value == 'delete') clearCurrentConversation(); },
+          onSelected: (value) { if (value == 'speak') speakLatest(); if (value == 'copy') _copyConversation(); if (value == 'delete') clearCurrentConversation(); },
           itemBuilder: (_) => const [
+            PopupMenuItem(value: 'copy', child: Text('Copy conversation')),
             PopupMenuItem(value: 'speak', child: Text('Speak latest reply')),
             PopupMenuItem(value: 'delete', child: Text('Delete this conversation')),
           ], icon: const Icon(Icons.more_horiz, color: TivaColors.muted)),
@@ -425,7 +460,16 @@ class ChatScreenState extends State<ChatScreen> {
           itemBuilder: (context, index) {
             if (index == messages.length) return const _Bubble(isUser: false, text: 'Tiva is thinking…');
             final message = messages[index];
-            return _Bubble(isUser: message.role == 'user', text: message.content);
+            final isUser = message.role == 'user';
+            return _Bubble(
+              isUser: isUser,
+              text: message.content,
+              onCopy: isUser ? null : () => _copyText(message.content),
+              onSpeak: isUser ? null : () => _speakText(message.content),
+              onCopyCode: isUser
+                  ? null
+                  : (code) => _copyText(code, label: 'Code copied'),
+            );
           },
         )),
     if (error != null) Container(width: double.infinity, margin: const EdgeInsets.fromLTRB(14, 0, 14, 8),
@@ -467,19 +511,293 @@ class ChatScreenState extends State<ChatScreen> {
 class _Bubble extends StatelessWidget {
   final bool isUser;
   final String text;
-  const _Bubble({required this.isUser, required this.text});
+  final VoidCallback? onCopy;
+  final VoidCallback? onSpeak;
+  final ValueChanged<String>? onCopyCode;
+
+  const _Bubble({
+    required this.isUser,
+    required this.text,
+    this.onCopy,
+    this.onSpeak,
+    this.onCopyCode,
+  });
+
   @override
   Widget build(BuildContext context) => Align(
     alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-    child: Container(constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .84),
+    child: Container(
+      constraints: BoxConstraints(
+        maxWidth: MediaQuery.sizeOf(context).width * .84,
+      ),
       margin: const EdgeInsets.only(bottom: 12),
       child: GlassPanel(
         padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
-        radius: BorderRadius.only(topLeft: const Radius.circular(19), topRight: const Radius.circular(19),
-          bottomLeft: Radius.circular(isUser ? 19 : 5), bottomRight: Radius.circular(isUser ? 5 : 19)),
-        tint: isUser ? const Color(0xFF193A30) : TivaColors.surface2, blur: 0,
-        child: Text(text, style: const TextStyle(fontSize: 14, height: 1.48)),
+        radius: BorderRadius.only(
+          topLeft: const Radius.circular(19),
+          topRight: const Radius.circular(19),
+          bottomLeft: Radius.circular(isUser ? 19 : 5),
+          bottomRight: Radius.circular(isUser ? 5 : 19),
+        ),
+        tint: isUser ? const Color(0xFF193A30) : TivaColors.surface2,
+        blur: 0,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (isUser)
+              SelectableText(
+                text,
+                style: const TextStyle(fontSize: 14, height: 1.48),
+              )
+            else
+              _MarkdownContent(
+                text: text,
+                onCopyCode: onCopyCode,
+              ),
+            if (!isUser && onCopy != null && onSpeak != null) ...[
+              const SizedBox(height: 7),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Copy response',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 36,
+                      minHeight: 36,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: onCopy,
+                    icon: const Icon(Icons.copy_rounded, size: 17),
+                  ),
+                  IconButton(
+                    tooltip: 'Read response aloud',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 36,
+                      minHeight: 36,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: onSpeak,
+                    icon: const Icon(Icons.volume_up_rounded, size: 19),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
       ),
+    ),
+  );
+}
+
+class _MarkdownSegment {
+  final String? prose;
+  final String? code;
+  final String language;
+
+  const _MarkdownSegment.prose(this.prose)
+      : code = null,
+        language = '';
+
+  const _MarkdownSegment.code(this.code, this.language)
+      : prose = null;
+}
+
+class _MarkdownContent extends StatelessWidget {
+  final String text;
+  final ValueChanged<String>? onCopyCode;
+
+  const _MarkdownContent({
+    required this.text,
+    this.onCopyCode,
+  });
+
+  List<_MarkdownSegment> _splitContent() {
+    final lines = text.split('\n');
+    final segments = <_MarkdownSegment>[];
+    final prose = <String>[];
+
+    void flushProse() {
+      final value = prose.join('\n').trim();
+      if (value.isNotEmpty) {
+        segments.add(_MarkdownSegment.prose(value));
+      }
+      prose.clear();
+    }
+
+    var index = 0;
+
+    while (index < lines.length) {
+      final opening = RegExp(r'^(`{3,}|~{3,})(.*)$')
+          .firstMatch(lines[index].trimLeft());
+
+      if (opening == null) {
+        prose.add(lines[index]);
+        index++;
+        continue;
+      }
+
+      final fence = opening.group(1)!;
+      final language = opening.group(2)!.trim();
+      final closingPattern = RegExp(
+        '^${RegExp.escape(fence[0])}{${fence.length},}[ \\t]*\$',
+      );
+
+      var closing = index + 1;
+
+      while (closing < lines.length &&
+          !closingPattern.hasMatch(lines[closing].trimLeft())) {
+        closing++;
+      }
+
+      flushProse();
+
+      final codeLines = lines.sublist(
+        index + 1,
+        closing < lines.length ? closing : lines.length,
+      );
+
+      segments.add(
+        _MarkdownSegment.code(codeLines.join('\n'), language),
+      );
+
+      index = closing < lines.length ? closing + 1 : lines.length;
+    }
+
+    flushProse();
+    return segments;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    final markdownStyle = MarkdownStyleSheet.fromTheme(theme).copyWith(
+      p: const TextStyle(
+        fontSize: 14,
+        height: 1.48,
+        color: Colors.white,
+      ),
+      pPadding: EdgeInsets.zero,
+      h1: const TextStyle(
+        fontSize: 21,
+        height: 1.35,
+        fontWeight: FontWeight.w800,
+        color: TivaColors.cyan,
+      ),
+      h2: const TextStyle(
+        fontSize: 18,
+        height: 1.4,
+        fontWeight: FontWeight.w700,
+        color: TivaColors.cyan,
+      ),
+      h3: const TextStyle(
+        fontSize: 16,
+        height: 1.4,
+        fontWeight: FontWeight.w700,
+        color: Colors.white,
+      ),
+      code: const TextStyle(
+        fontSize: 13,
+        fontFamily: 'monospace',
+        color: TivaColors.mint,
+        backgroundColor: Color(0x3320D6B5),
+      ),
+    );
+
+    final segments = _splitContent();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final segment in segments)
+          if (segment.prose != null)
+            MarkdownBody(
+              data: segment.prose!,
+              selectable: true,
+              styleSheet: markdownStyle,
+            )
+          else
+            _CodeBlock(
+              code: segment.code!,
+              language: segment.language,
+              onCopy: onCopyCode,
+            ),
+      ],
+    );
+  }
+}
+
+class _CodeBlock extends StatelessWidget {
+  final String code;
+  final String language;
+  final ValueChanged<String>? onCopy;
+
+  const _CodeBlock({
+    required this.code,
+    required this.language,
+    this.onCopy,
+  });
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    margin: const EdgeInsets.symmetric(vertical: 9),
+    decoration: BoxDecoration(
+      color: const Color(0xFF101820),
+      borderRadius: BorderRadius.circular(12),
+      border: Border.all(
+        color: TivaColors.cyan.withValues(alpha: .22),
+      ),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 5, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  language.isEmpty ? 'CODE' : language.toUpperCase(),
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.1,
+                    color: TivaColors.cyan,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Copy code',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(
+                  minWidth: 36,
+                  minHeight: 36,
+                ),
+                padding: EdgeInsets.zero,
+                onPressed: onCopy == null ? null : () => onCopy!(code),
+                icon: const Icon(Icons.copy_rounded, size: 17),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1, color: Color(0x3348DDEB)),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.all(12),
+          child: SelectableText(
+            code,
+            style: const TextStyle(
+              fontSize: 12.5,
+              height: 1.5,
+              fontFamily: 'monospace',
+              color: Color(0xFFE5EDF5),
+            ),
+          ),
+        ),
+      ],
     ),
   );
 }
