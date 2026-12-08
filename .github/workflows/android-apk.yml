@@ -144,7 +144,7 @@ jobs:
         run: dart run flutter_launcher_icons
 
       - name: Format Dart source
-        run: dart format lib/screens/chat_screen.dart lib/screens/shell_screen.dart lib/screens/voice_screen.dart
+        run: dart format lib/screens/chat_screen.dart lib/screens/shell_screen.dart lib/screens/voice_screen.dart lib/services/ai_service.dart lib/widgets/tiva_error_notice.dart
 
       - name: Analyze
         run: flutter analyze --no-fatal-infos

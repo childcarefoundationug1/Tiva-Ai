@@ -5,6 +5,7 @@ import '../services/ai_service.dart';
 import '../services/local_store.dart';
 import '../services/voice_service.dart';
 import '../theme/tiva_theme.dart';
+import '../widgets/tiva_error_notice.dart';
 
 enum VoiceState { idle, listening, thinking, speaking }
 
@@ -24,10 +25,11 @@ class VoiceScreen extends StatefulWidget {
   State<VoiceScreen> createState() => _VoiceScreenState();
 }
 
-class _VoiceScreenState extends State<VoiceScreen> {
+class _VoiceScreenState extends State<VoiceScreen> with SingleTickerProviderStateMixin {
   final VoiceService voice = VoiceService();
   final AiService ai = AiService();
   final LocalStore store = LocalStore();
+  late final AnimationController _orbController;
 
   VoiceState state = VoiceState.idle;
   String transcript = '';
@@ -53,6 +55,12 @@ final List<Map<String, String>> voiceMessages = [];
   @override
   void initState() {
     super.initState();
+
+    _orbController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1800),
+    )..repeat(reverse: true);
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) startLiveConversation();
     });
@@ -102,6 +110,7 @@ final List<Map<String, String>> voiceMessages = [];
     _liveSilenceTimer?.cancel();
     _liveRestartTimer?.cancel();
     _liveListenGeneration++;
+    _orbController.dispose();
     draftController.dispose();
     voice.dispose();
     ai.close();
@@ -557,11 +566,23 @@ final List<Map<String, String>> voiceMessages = [];
       }
     } catch (e) {
       if (mounted && !(liveTurn && _liveResponseCancelled)) {
+        final serviceError = e is AiServiceException ? e : null;
+
         setState(() {
-          error = e is AiServiceException
-              ? e.message
-              : "Could not complete TIVA's response: $e";
+          error = serviceError != null &&
+                  !serviceError.showOriginalMessage
+              ? null
+              : serviceError?.message ??
+                  "Could not complete TIVA's response: $e";
         });
+
+        if (serviceError != null &&
+            !serviceError.showOriginalMessage) {
+          showTivaErrorNotice(
+            context,
+            isOffline: serviceError.isOffline,
+          );
+        }
       }
     } finally {
       if (liveTurn && identical(_liveResponseAbort, abortController)) {
@@ -620,25 +641,30 @@ final List<Map<String, String>> voiceMessages = [];
 
   @override
   Widget build(BuildContext context) {
-    final listening = state == VoiceState.listening;
+    final isListening = state == VoiceState.listening;
+    final isSpeaking = state == VoiceState.speaking;
+    final isThinking = state == VoiceState.thinking;
 
     return Scaffold(
       backgroundColor: TivaColors.background,
       body: SafeArea(
         child: Column(
           children: [
-            // Minimal Live conversation header.
+            // Minimal Live Voice header.
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 16, 6),
+              padding: const EdgeInsets.fromLTRB(8, 8, 18, 8),
               child: Row(
                 children: [
                   IconButton(
-                    tooltip: 'End Live Voice',
+                    tooltip: 'Close Live Voice',
                     onPressed: () async {
                       await endLiveConversation();
                       if (mounted) Navigator.of(context).pop();
                     },
-                    icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                    icon: const Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 30,
+                    ),
                   ),
                   const Expanded(
                     child: Column(
@@ -646,214 +672,169 @@ final List<Map<String, String>> voiceMessages = [];
                         Text(
                           'TIVA',
                           style: TextStyle(
+                            color: TivaColors.text,
                             fontSize: 17,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 1.5,
-                          ),
-                        ),
-                        Text(
-                          'LIVE CONVERSATION',
-                          style: TextStyle(
-                            color: TivaColors.cyan,
-                            fontSize: 9,
                             fontWeight: FontWeight.w800,
-                            letterSpacing: 1.5,
+                            letterSpacing: 1.8,
+                          ),
+                        ),
+                        SizedBox(height: 3),
+                        Text(
+                          'VOICE',
+                          style: TextStyle(
+                            color: TivaColors.muted,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 2.2,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 44),
+                  const SizedBox(width: 48),
                 ],
               ),
             ),
 
-            // Integrated conversation transcript.
+            // Central animated voice visual.
             Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(18, 18, 18, 24),
-                children: [
-                  if (voiceMessages.isEmpty &&
-                      transcript.isEmpty &&
-                      reply.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 100),
-                      child: Column(
-                        children: [
-                          Icon(
-                            Icons.graphic_eq_rounded,
-                            size: 42,
-                            color: TivaColors.cyan,
-                          ),
-                          const SizedBox(height: 18),
-                          Text(
-                            _microphoneMuted
-                                ? 'Microphone is muted'
-                                : listening
-                                    ? 'I’m listening'
-                                    : 'What would you like to talk about?',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: TivaColors.text,
-                              fontSize: 17,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Speak naturally or type a message below.',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: TivaColors.muted,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final orbSize =
+                      (constraints.maxWidth * 0.68).clamp(190.0, 270.0).toDouble();
 
-                  for (final message in voiceMessages)
-                    _conversationMessage(
-                      message['role'] ?? '',
-                      message['content'] ?? '',
-                    ),
-
-                  // Show the live transcript while speech is being captured.
-                  if (!busy && transcript.trim().isNotEmpty)
-                    _conversationMessage('user', transcript),
-
-                  // Show the response as it streams from TIVA.
-                  if (busy && reply.trim().isNotEmpty)
-                    _conversationMessage('assistant', reply),
-
-                  if (busy && reply.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(4, 18, 4, 18),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 17,
-                            height: 17,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: TivaColors.cyan,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          const Text(
-                            'TIVA is thinking…',
-                            style: TextStyle(
-                              color: TivaColors.muted,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                  if (error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 14),
-                      child: Text(
-                        error!,
-                        style: const TextStyle(
-                          color: TivaColors.pink,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-
-            // Message composer and Live voice controls.
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    decoration: BoxDecoration(
-                      color: TivaColors.surface,
-                      borderRadius: BorderRadius.circular(28),
-                      border: Border.all(
-                        color: TivaColors.mint.withOpacity(0.25),
-                      ),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: draftController,
-                            minLines: 1,
-                            maxLines: 5,
-                            enabled: !busy,
-                            textInputAction: TextInputAction.send,
-                            onSubmitted: (_) => _sendLiveDraft(),
-                            decoration: const InputDecoration(
-                              hintText: 'Message TIVA…',
-                              border: InputBorder.none,
-                              contentPadding: EdgeInsets.fromLTRB(
-                                18, 14, 8, 14,
-                              ),
-                            ),
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.only(
-                            right: 6,
-                            bottom: 5,
-                          ),
-                          child: IconButton(
-                            tooltip: 'Send message',
-                            onPressed: busy ? null : _sendLiveDraft,
-                            icon: const Icon(Icons.arrow_upward_rounded),
-                            color: TivaColors.mint,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
+                  return Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      _liveControl(
-                        icon: _microphoneMuted
-                            ? Icons.mic_off_rounded
-                            : Icons.mic_rounded,
-                        label: _microphoneMuted ? 'Unmute' : 'Mute',
-                        background: TivaColors.surface,
-                        onTap: toggleLiveMicrophone,
+                      const Spacer(flex: 2),
+                      SizedBox(
+                        width: orbSize,
+                        height: orbSize,
+                        child: _buildVoiceOrb(orbSize),
                       ),
-                      const SizedBox(width: 46),
-                      _liveControl(
-                        icon: Icons.call_end_rounded,
-                        label: 'End',
-                        background: TivaColors.pink,
-                        onTap: () async {
-                          await endLiveConversation();
-                          if (mounted) Navigator.of(context).pop();
-                        },
+                      const SizedBox(height: 34),
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 250),
+                        child: Text(
+                          _microphoneMuted
+                              ? 'Microphone is off'
+                              : isListening
+                                  ? 'Listening'
+                                  : isThinking
+                                      ? 'Thinking'
+                                      : isSpeaking
+                                          ? 'TIVA is speaking'
+                                          : 'Ready to talk',
+                          key: ValueKey(
+                            '$_microphoneMuted-${state.name}',
+                          ),
+                          style: const TextStyle(
+                            color: TivaColors.text,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
+                      const SizedBox(height: 12),
+
+                      // Live captions instead of conversation bubbles.
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 30),
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 200),
+                          child: _buildLiveCaption(
+                            isListening: isListening,
+                            isSpeaking: isSpeaking,
+                            isThinking: isThinking,
+                          ),
+                        ),
+                      ),
+                      if (error != null) ...[
+                        const SizedBox(height: 12),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Text(
+                            error!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: TivaColors.pink,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const Spacer(flex: 2),
                     ],
+                  );
+                },
+              ),
+            ),
+
+            // Compact text input remains available.
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: TivaColors.surface,
+                  borderRadius: BorderRadius.circular(28),
+                  border: Border.all(
+                    color: TivaColors.muted.withOpacity(0.18),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _microphoneMuted
-                        ? 'MICROPHONE MUTED'
-                        : status,
-                    style: TextStyle(
-                      color: _microphoneMuted
-                          ? TivaColors.pink
-                          : listening
-                              ? TivaColors.mint
-                              : TivaColors.muted,
-                      fontSize: 9,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.5,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: draftController,
+                        minLines: 1,
+                        maxLines: 3,
+                        enabled: !busy,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => _sendLiveDraft(),
+                        decoration: const InputDecoration(
+                          hintText: 'Message TIVA',
+                          border: InputBorder.none,
+                          filled: false,
+                          contentPadding: EdgeInsets.fromLTRB(18, 12, 8, 12),
+                        ),
+                      ),
                     ),
+                    IconButton(
+                      tooltip: 'Send message',
+                      onPressed: busy ? null : _sendLiveDraft,
+                      icon: const Icon(Icons.arrow_upward_rounded),
+                      color: TivaColors.mint,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            // Main voice controls.
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _buildRoundVoiceControl(
+                    icon: _microphoneMuted
+                        ? Icons.mic_off_rounded
+                        : Icons.mic_rounded,
+                    label: _microphoneMuted ? 'Unmute' : 'Mute',
+                    background: TivaColors.surface2,
+                    foreground: TivaColors.text,
+                    onTap: toggleLiveMicrophone,
+                  ),
+                  const SizedBox(width: 54),
+                  _buildRoundVoiceControl(
+                    icon: Icons.call_end_rounded,
+                    label: 'End',
+                    background: TivaColors.pink,
+                    foreground: Colors.black,
+                    onTap: () async {
+                      await endLiveConversation();
+                      if (mounted) Navigator.of(context).pop();
+                    },
                   ),
                 ],
               ),
@@ -864,45 +845,153 @@ final List<Map<String, String>> voiceMessages = [];
     );
   }
 
-  Widget _conversationMessage(String role, String content) {
-    final isUser = role == 'user';
+  Widget _buildVoiceOrb(double size) {
+    return AnimatedBuilder(
+      animation: _orbController,
+      builder: (context, child) {
+        final level = soundLevel.abs().clamp(0.0, 1.0).toDouble();
+        final pulse = 1.0 +
+            (_orbController.value * 0.045) +
+            (state == VoiceState.listening ? level * 0.10 : 0.0);
 
-    return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.86,
-        ),
-        margin: const EdgeInsets.only(bottom: 18),
-        padding: EdgeInsets.symmetric(
-          horizontal: isUser ? 16 : 4,
-          vertical: isUser ? 12 : 5,
-        ),
-        decoration: isUser
-            ? BoxDecoration(
-                color: TivaColors.surface,
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: TivaColors.cyan.withOpacity(0.18),
-                ),
-              )
-            : null,
-        child: Text(
-          content,
-          style: TextStyle(
-            color: TivaColors.text,
-            fontSize: 14,
-            height: 1.55,
+        return Center(
+          child: Transform.scale(
+            scale: pulse,
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Container(
+                    width: size,
+                    height: size,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: TivaColors.mint.withOpacity(0.10),
+                        width: 1,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    width: size * 0.84,
+                    height: size * 0.84,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: RadialGradient(
+                        colors: [
+                          TivaColors.mint.withOpacity(0.20),
+                          TivaColors.mint.withOpacity(0.07),
+                          TivaColors.background,
+                        ],
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: TivaColors.mint.withOpacity(
+                            state == VoiceState.idle ? 0.12 : 0.25,
+                          ),
+                          blurRadius: 45 + (_orbController.value * 18),
+                          spreadRadius: 3,
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    width: size * 0.57,
+                    height: size * 0.57,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: RadialGradient(
+                        center: const Alignment(-0.3, -0.35),
+                        colors: [
+                          const Color(0xFFE0FFF2),
+                          TivaColors.mint,
+                          const Color(0xFF299D78),
+                          const Color(0xFF073D2C),
+                        ],
+                        stops: const [0.0, 0.28, 0.68, 1.0],
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: TivaColors.mint.withOpacity(0.30),
+                          blurRadius: 35,
+                          spreadRadius: 2,
+                        ),
+                      ],
+                    ),
+                    child: Center(
+                      child: Icon(
+                        state == VoiceState.speaking
+                            ? Icons.graphic_eq_rounded
+                            : state == VoiceState.thinking
+                                ? Icons.auto_awesome_rounded
+                                : Icons.waves_rounded,
+                        color: Colors.black.withOpacity(0.75),
+                        size: size * 0.19,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
+        );
+      },
+    );
+  }
+
+  Widget _buildLiveCaption({
+    required bool isListening,
+    required bool isSpeaking,
+    required bool isThinking,
+  }) {
+    final caption = isListening
+        ? transcript.trim()
+        : isSpeaking || isThinking
+            ? reply.trim()
+            : '';
+
+    if (caption.isEmpty) {
+      return Text(
+        isListening
+            ? 'Speak naturally. I’m listening.'
+            : isThinking
+                ? 'Preparing a response…'
+                : isSpeaking
+                    ? ' '
+                    : 'Start speaking whenever you’re ready.',
+        key: const ValueKey('voice-caption-empty'),
+        textAlign: TextAlign.center,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(
+          color: TivaColors.muted,
+          fontSize: 13,
+          height: 1.5,
         ),
+      );
+    }
+
+    return Text(
+      caption,
+      key: ValueKey(caption),
+      textAlign: TextAlign.center,
+      maxLines: 3,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(
+        color: TivaColors.muted,
+        fontSize: 14,
+        height: 1.5,
       ),
     );
   }
 
-  Widget _liveControl({
+  Widget _buildRoundVoiceControl({
     required IconData icon,
     required String label,
     required Color background,
+    required Color foreground,
     required VoidCallback onTap,
   }) {
     return Column(
@@ -915,22 +1004,23 @@ final List<Map<String, String>> voiceMessages = [];
             customBorder: const CircleBorder(),
             onTap: onTap,
             child: SizedBox(
-              width: 56,
-              height: 56,
-              child: Icon(icon, color: Colors.white, size: 24),
+              width: 66,
+              height: 66,
+              child: Icon(icon, color: foreground, size: 26),
             ),
           ),
         ),
-        const SizedBox(height: 7),
+        const SizedBox(height: 9),
         Text(
           label,
           style: const TextStyle(
             color: TivaColors.muted,
             fontSize: 11,
-            fontWeight: FontWeight.w700,
+            fontWeight: FontWeight.w600,
           ),
         ),
       ],
     );
   }
+
 }

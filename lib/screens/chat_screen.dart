@@ -9,6 +9,7 @@ import '../services/local_store.dart';
 import '../services/voice_service.dart';
 import 'voice_screen.dart';
 import '../widgets/glass_panel.dart';
+import '../widgets/tiva_error_notice.dart';
 
 class _ChatMessage {
   final String role;
@@ -174,8 +175,30 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> send() async {
-    final text = controller.text.trim();
     if (sending) return;
+
+    // Stop normal-chat dictation before sending.
+    // Allow the final recognition result to reach the composer first.
+    if (_dictationActive || listening) {
+      try {
+        await voice.stopListening();
+      } catch (_) {
+        // Sending must remain possible if recognition shutdown fails.
+      } finally {
+        _dictationActive = false;
+        _dictationGeneration++;
+
+        _dictationBaseText = '';
+        _dictationCommitted = '';
+        _dictationCurrent = '';
+
+        if (mounted) {
+          setState(() => listening = false);
+        }
+      }
+    }
+
+    final text = controller.text.trim();
 
     if (text.isEmpty) {
       if (_pendingAttachments.isNotEmpty) {
@@ -199,49 +222,164 @@ class ChatScreenState extends State<ChatScreen> {
     }).toList();
 
     controller.clear();
-    await _confirmMemory(text);
+
+    String? localWarning;
+
+    // A memory-storage failure must not discard the user's message.
+    try {
+      await _confirmMemory(text);
+    } catch (_) {
+      localWarning =
+          'Your message can still be sent, but the memory note could not be saved.';
+    }
+
     if (!mounted) return;
 
     setState(() {
       if (messages.isEmpty && conversationTitle == 'New conversation') {
         final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-        conversationTitle = clean.length > 30 ? '${clean.substring(0, 30)}…' : clean;
+        conversationTitle =
+            clean.length > 30 ? '${clean.substring(0, 30)}…' : clean;
       }
+
       messages.add(_ChatMessage(
         'user',
         text,
         attachments: attachmentMetadata,
       ));
+
       sending = true;
-      error = null;
+      error = localWarning;
     });
-    await _saveCurrent();
+
     _scrollToBottom();
 
+    var responseStarted = false;
+
     try {
-      final payload = messages.map((m) => {'role': m.role, 'content': m.content}).toList();
+      // Saving locally is attempted, but must not prevent the AI request.
+      try {
+        await _saveCurrent();
+      } catch (_) {
+        localWarning =
+            'Your message was sent, but its conversation could not be saved locally.';
+      }
+
+      final payload = messages
+          .map((m) => {'role': m.role, 'content': m.content})
+          .toList();
+
       final savedMemories = await store.loadMemories();
-      final reply = await service.sendMessage(payload, memories: savedMemories, mode: mode);
+
+      var reply = '';
+
+      await for (final chunk in service.sendMessageStream(
+        payload,
+        memories: savedMemories,
+        mode: mode,
+      )) {
+        if (chunk.isEmpty) continue;
+
+        reply += chunk;
+
+        if (!mounted) return;
+
+        setState(() {
+          if (!responseStarted) {
+            messages.add(_ChatMessage('assistant', reply));
+            responseStarted = true;
+          } else {
+            messages[messages.length - 1] =
+                _ChatMessage('assistant', reply);
+          }
+        });
+
+        _scrollToBottom();
+      }
+
+      if (reply.trim().isEmpty) {
+        throw AiServiceException(
+          'TIVA ended the response without returning any text. Please try again.',
+        );
+      }
+
       if (!mounted) return;
+
       setState(() {
-        messages.add(_ChatMessage('assistant', reply));
         sending = false;
         _pendingAttachments.clear();
+        error = localWarning;
       });
-      await _saveCurrent();
+
+      // A save failure after a complete response is a storage warning,
+      // not an interrupted AI response.
+      try {
+        await _saveCurrent();
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            error = [
+              localWarning,
+              'TIVA replied, but the conversation could not be saved locally.'
+            ].whereType<String>().join(' ');
+          });
+        }
+      }
+
       if (voiceConversation) {
-        try { await voice.speak(reply); } catch (_) {
-          if (mounted) setState(() => error = 'Reply received, but text-to-speech is unavailable.');
+        try {
+          await voice.speak(reply);
+        } catch (_) {
+          if (mounted) {
+            setState(() {
+              error = [
+                error,
+                'Reply received, but text-to-speech is unavailable.'
+              ].whereType<String>().join(' ');
+            });
+          }
         }
       }
     } catch (e) {
       if (!mounted) return;
+
+      final serviceError = e is AiServiceException ? e : null;
+
       setState(() {
         sending = false;
-        error = e is AiServiceException ? e.message : 'Could not reach TIVA. Check the backend address and connection.';
+
+        if (serviceError != null &&
+            !serviceError.showOriginalMessage) {
+          error = null;
+        } else {
+          final message = serviceError?.message ??
+              'Could not complete the request. Check the connection and try again.';
+
+          error = responseStarted &&
+                  messages.isNotEmpty &&
+                  messages.last.role == 'assistant' &&
+                  messages.last.content.isNotEmpty
+              ? 'TIVA\'s response was interrupted. The partial response is shown above. $message'
+              : message;
+        }
       });
-      await _saveCurrent();
+
+      if (serviceError != null &&
+          !serviceError.showOriginalMessage) {
+        showTivaErrorNotice(
+          context,
+          isOffline: serviceError.isOffline,
+        );
+      }
+
+      // Preserve the user's message and any partial AI response when possible.
+      try {
+        await _saveCurrent();
+      } catch (_) {
+        // Do not replace the original request error with a storage error.
+      }
     }
+
     _scrollToBottom();
   }
 
@@ -556,6 +694,10 @@ class ChatScreenState extends State<ChatScreen> {
 
 
 
+  Future<void> pickAttachments() async {
+    await _pickAttachments();
+  }
+
   Future<void> _pickAttachments() async {
     if (sending) return;
 
@@ -860,7 +1002,12 @@ class ChatScreenState extends State<ChatScreen> {
                   : ListView.builder(
                       controller: scrollController,
                       padding: const EdgeInsets.fromLTRB(17, 15, 17, 22),
-                      itemCount: messages.length + (sending ? 1 : 0),
+                      itemCount: messages.length +
+                          (sending &&
+                                  (messages.isEmpty ||
+                                      messages.last.role != 'assistant')
+                              ? 1
+                              : 0),
                       itemBuilder: (context, index) {
                         if (index == messages.length) {
                           return const _Bubble(

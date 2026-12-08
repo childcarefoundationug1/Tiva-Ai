@@ -63,23 +63,11 @@ class _ShellScreenState extends State<ShellScreen> {
     });
   }
 
-  void showAttachmentInfo() {
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: TivaColors.surface,
-        title: const Text('Attachments'),
-        content: const Text(
-          'File and image attachments are not available in this build yet.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
+  void openHomeAttachments() {
+    openPage(1);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      chatKey.currentState?.pickAttachments();
+    });
   }
 
   void showUpgradeInfo() {
@@ -196,13 +184,12 @@ class _ShellScreenState extends State<ShellScreen> {
       HomeScreen(
         controller: homeController,
         onSendPrompt: sendHomePrompt,
-        onAddAction: showAttachmentInfo,
+        onAddAction: openHomeAttachments,
         onVoiceInput: openHomeVoiceInput,
         onVoiceMode: openLiveVoice,
       ),
       ChatScreen(
         key: chatKey,
-        onAddAction: showAttachmentInfo,
       ),
       const SizedBox.shrink(),
       const SizedBox.shrink(),
