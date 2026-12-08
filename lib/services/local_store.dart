@@ -18,9 +18,18 @@ class LocalStore {
           return decoded.whereType<Map>().map((entry) {
             final messages = (entry['messages'] is List ? entry['messages'] as List : const [])
                 .whereType<Map>()
-                .map((m) => <String, String>{
+                .map((m) => <String, dynamic>{
                       'role': m['role']?.toString() ?? '',
                       'content': m['content']?.toString() ?? '',
+                      if (m['attachments'] is List)
+                        'attachments': (m['attachments'] as List)
+                            .whereType<Map>()
+                            .map((a) => <String, String>{
+                                  'name': a['name']?.toString() ?? '',
+                                  'extension': a['extension']?.toString() ?? '',
+                                })
+                            .where((a) => a['name']!.isNotEmpty)
+                            .toList(),
                     })
                 .where((m) => (m['role'] == 'user' || m['role'] == 'assistant') && m['content']!.isNotEmpty)
                 .toList();
@@ -57,7 +66,7 @@ class LocalStore {
     await prefs.setString(_conversationsKey, jsonEncode(conversations));
   }
 
-  Future<void> saveConversation(String id, String title, List<Map<String, String>> messages) async {
+  Future<void> saveConversation(String id, String title, List<Map<String, dynamic>> messages) async {
     final all = await loadConversations();
     final index = all.indexWhere((c) => c['id'] == id);
     final item = <String, dynamic>{
@@ -97,7 +106,7 @@ class LocalStore {
     await prefs.remove(_historyKey);
   }
 
-  String _titleFrom(List<Map<String, String>> messages) {
+  String _titleFrom(List<Map<String, dynamic>> messages) {
     final first = messages.firstWhere((m) => m['role'] == 'user', orElse: () => {'content': 'New conversation'});
     final value = (first['content'] ?? 'New conversation').replaceAll(RegExp(r'\s+'), ' ').trim();
     if (value.isEmpty) return 'New conversation';

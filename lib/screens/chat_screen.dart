@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter/services.dart';
@@ -5,16 +7,38 @@ import '../theme/tiva_theme.dart';
 import '../services/ai_service.dart';
 import '../services/local_store.dart';
 import '../services/voice_service.dart';
+import 'voice_screen.dart';
 import '../widgets/glass_panel.dart';
 
 class _ChatMessage {
   final String role;
   final String content;
-  const _ChatMessage(this.role, this.content);
+  final List<Map<String, String>> attachments;
+
+  const _ChatMessage(
+    this.role,
+    this.content, {
+    this.attachments = const [],
+  });
+}
+
+class _PickedAttachment {
+  final PlatformFile file;
+  final Uint8List? previewBytes;
+
+  const _PickedAttachment({
+    required this.file,
+    this.previewBytes,
+  });
 }
 
 class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key});
+  final VoidCallback? onAddAction;
+
+  const ChatScreen({
+    super.key,
+    this.onAddAction,
+  });
   @override
   ChatScreenState createState() => ChatScreenState();
 }
@@ -26,6 +50,7 @@ class ChatScreenState extends State<ChatScreen> {
   final store = LocalStore();
   final voice = VoiceService();
   final messages = <_ChatMessage>[];
+  final List<_PickedAttachment> _pendingAttachments = [];
   List<Map<String, dynamic>> conversations = [];
   bool sending = false;
   bool listening = false;
@@ -66,10 +91,30 @@ class ChatScreenState extends State<ChatScreen> {
   void _applyConversation(Map<String, dynamic> item) {
     conversationId = item['id'] as String;
     conversationTitle = item['title'] as String? ?? 'New conversation';
+    _pendingAttachments.clear();
     messages
       ..clear()
-      ..addAll((item['messages'] as List? ?? const []).whereType<Map>().map((m) =>
-          _ChatMessage(m['role']?.toString() ?? '', m['content']?.toString() ?? '')));
+      ..addAll(
+        (item['messages'] as List? ?? const [])
+            .whereType<Map>()
+            .map((m) {
+          final savedAttachments =
+              (m['attachments'] as List? ?? const [])
+                  .whereType<Map>()
+                  .map((a) => <String, String>{
+                        'name': a['name']?.toString() ?? '',
+                        'extension': a['extension']?.toString() ?? '',
+                      })
+                  .where((a) => a['name']!.isNotEmpty)
+                  .toList();
+
+          return _ChatMessage(
+            m['role']?.toString() ?? '',
+            m['content']?.toString() ?? '',
+            attachments: savedAttachments,
+          );
+        }),
+      );
   }
 
   Future<void> _refreshConversations() async {
@@ -78,7 +123,11 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _saveCurrent() async {
-    final payload = messages.map((m) => {'role': m.role, 'content': m.content}).toList();
+    final payload = messages.map((m) => <String, dynamic>{
+      'role': m.role,
+      'content': m.content,
+      if (m.attachments.isNotEmpty) 'attachments': m.attachments,
+    }).toList();
     if (payload.isEmpty) return;
     await store.saveConversation(conversationId, conversationTitle, payload);
     await _refreshConversations();
@@ -126,7 +175,29 @@ class ChatScreenState extends State<ChatScreen> {
 
   Future<void> send() async {
     final text = controller.text.trim();
-    if (text.isEmpty || sending) return;
+    if (sending) return;
+
+    if (text.isEmpty) {
+      if (_pendingAttachments.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Write a message before sending your files.'),
+          ),
+        );
+      }
+      return;
+    }
+
+    final attachmentMetadata = _pendingAttachments.map((item) {
+      final name = item.file.name;
+      final extension = item.file.extension ??
+          (name.contains('.') ? name.split('.').last : '');
+      return <String, String>{
+        'name': name,
+        'extension': extension.toLowerCase(),
+      };
+    }).toList();
+
     controller.clear();
     await _confirmMemory(text);
     if (!mounted) return;
@@ -136,7 +207,11 @@ class ChatScreenState extends State<ChatScreen> {
         final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
         conversationTitle = clean.length > 30 ? '${clean.substring(0, 30)}…' : clean;
       }
-      messages.add(_ChatMessage('user', text));
+      messages.add(_ChatMessage(
+        'user',
+        text,
+        attachments: attachmentMetadata,
+      ));
       sending = true;
       error = null;
     });
@@ -148,7 +223,11 @@ class ChatScreenState extends State<ChatScreen> {
       final savedMemories = await store.loadMemories();
       final reply = await service.sendMessage(payload, memories: savedMemories, mode: mode);
       if (!mounted) return;
-      setState(() { messages.add(_ChatMessage('assistant', reply)); sending = false; });
+      setState(() {
+        messages.add(_ChatMessage('assistant', reply));
+        sending = false;
+        _pendingAttachments.clear();
+      });
       await _saveCurrent();
       if (voiceConversation) {
         try { await voice.speak(reply); } catch (_) {
@@ -166,6 +245,63 @@ class ChatScreenState extends State<ChatScreen> {
     _scrollToBottom();
   }
 
+  Future<void> openLiveVoice() async {
+    if (sending || !mounted) return;
+
+    final initialMessages = messages
+        .map((m) => {'role': m.role, 'content': m.content})
+        .toList();
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => VoiceScreen(
+          initialMessages: initialMessages,
+          mode: mode,
+          onMessagesChanged: (updatedMessages) async {
+            if (!mounted) return;
+
+            setState(() {
+              messages
+                ..clear()
+                ..addAll(updatedMessages.map(
+                  (m) => _ChatMessage(
+                    m['role'] ?? '',
+                    m['content'] ?? '',
+                  ),
+                ));
+
+              if (conversationTitle == 'New conversation' &&
+                  messages.isNotEmpty) {
+                final firstUser = messages.firstWhere(
+                  (m) => m.role == 'user',
+                  orElse: () => const _ChatMessage('', ''),
+                ).content;
+
+                if (firstUser.isNotEmpty) {
+                  final clean = firstUser.replaceAll(
+                    RegExp(r'\s+'), ' ',
+                  ).trim();
+                  conversationTitle = clean.length > 30
+                      ? '${clean.substring(0, 30)}…'
+                      : clean;
+                }
+              }
+            });
+
+            await _saveCurrent();
+            _scrollToBottom();
+          },
+        ),
+      ),
+    );
+
+    if (mounted) {
+      await _refreshConversations();
+      _scrollToBottom();
+    }
+  }
+
   Future<void> startNewChat() async => _newConversation();
 
   Future<void> _newConversation() async {
@@ -174,6 +310,7 @@ class ChatScreenState extends State<ChatScreen> {
       conversationId = _newId();
       conversationTitle = 'New conversation';
       messages.clear();
+      _pendingAttachments.clear();
       error = null;
     });
     _scrollToBottom();
@@ -417,100 +554,588 @@ class ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  @override
-  Widget build(BuildContext context) => Column(children: [
-    Padding(
-      padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
-      child: Row(children: [
-        GlassPanel(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2), radius: BorderRadius.circular(18), blur: 12,
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            const Icon(Icons.tune_rounded, size: 16, color: TivaColors.cyan),
-            const SizedBox(width: 5),
-            DropdownButton<String>(value: mode, underline: const SizedBox.shrink(), dropdownColor: TivaColors.surface,
-              style: const TextStyle(color: TivaColors.text, fontSize: 12),
-              items: const [
-                DropdownMenuItem(value: 'companion', child: Text('Companion')),
-                DropdownMenuItem(value: 'jokes', child: Text('Jokes & Fun')),
-                DropdownMenuItem(value: 'coding', child: Text('Coding')),
-                DropdownMenuItem(value: 'research', child: Text('Research')),
-              ], onChanged: sending ? null : (v) => setState(() => mode = v ?? 'companion')),
-          ])),
-        const Spacer(),
-        GlassIconButton(icon: Icons.add_rounded, tooltip: 'New conversation', onTap: _newConversation),
-        const SizedBox(width: 7),
-        GlassIconButton(icon: Icons.history_rounded, tooltip: 'Conversation history', onTap: _showHistory),
-        const SizedBox(width: 7),
-        GlassIconButton(icon: voiceConversation ? Icons.record_voice_over_rounded : Icons.voice_over_off_rounded,
-          tooltip: 'Toggle voice conversation', onTap: () => setState(() => voiceConversation = !voiceConversation)),
-        if (messages.isNotEmpty) PopupMenuButton<String>(
-          onSelected: (value) { if (value == 'speak') speakLatest(); if (value == 'copy') _copyConversation(); if (value == 'delete') clearCurrentConversation(); },
-          itemBuilder: (_) => const [
-            PopupMenuItem(value: 'copy', child: Text('Copy conversation')),
-            PopupMenuItem(value: 'speak', child: Text('Speak latest reply')),
-            PopupMenuItem(value: 'delete', child: Text('Delete this conversation')),
-          ], icon: const Icon(Icons.more_horiz, color: TivaColors.muted)),
-      ]),
-    ),
-    Expanded(child: loadingHistory
-      ? const Center(child: CircularProgressIndicator(color: TivaColors.cyan))
-      : messages.isEmpty ? _emptyState() : ListView.builder(
-          controller: scrollController,
-          padding: const EdgeInsets.fromLTRB(15, 10, 15, 16),
-          itemCount: messages.length + (sending ? 1 : 0),
-          itemBuilder: (context, index) {
-            if (index == messages.length) return const _Bubble(isUser: false, text: 'Tiva is thinking…');
-            final message = messages[index];
-            final isUser = message.role == 'user';
-            return _Bubble(
-              isUser: isUser,
-              text: message.content,
-              onCopy: isUser ? null : () => _copyText(message.content),
-              onSpeak: isUser ? null : () => _speakText(message.content),
-              onCopyCode: isUser
-                  ? null
-                  : (code) => _copyText(code, label: 'Code copied'),
-            );
-          },
-        )),
-    if (error != null) Container(width: double.infinity, margin: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-      padding: const EdgeInsets.all(11),
-      decoration: BoxDecoration(color: const Color(0xAA3A202B), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.redAccent.withValues(alpha: .3))),
-      child: Text(error!, style: const TextStyle(fontSize: 11, height: 1.4))),
-    Padding(padding: const EdgeInsets.fromLTRB(12, 7, 12, 13), child: GlassPanel(
-      padding: const EdgeInsets.fromLTRB(8, 7, 8, 7), radius: BorderRadius.circular(28), blur: 20, glow: true,
-      child: Row(children: [
-        IconButton(tooltip: listening ? 'Stop listening' : 'Voice input', onPressed: sending ? null : toggleListening,
-          icon: Icon(listening ? Icons.mic : Icons.mic_none_rounded, color: listening ? TivaColors.pink : TivaColors.cyan)),
-        Expanded(child: TextField(controller: controller, minLines: 1, maxLines: 4,
-          textInputAction: TextInputAction.send, onSubmitted: (_) => send(),
-          decoration: InputDecoration(hintText: listening ? 'Listening…' : 'Message Tiva…', filled: false,
-            border: InputBorder.none, enabledBorder: InputBorder.none, focusedBorder: InputBorder.none,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10)))),
-        const SizedBox(width: 4),
-        Container(decoration: const BoxDecoration(shape: BoxShape.circle, color: TivaColors.mint),
-          child: IconButton(onPressed: sending ? null : send, icon: const Icon(Icons.arrow_upward_rounded, color: Colors.white))),
-      ]),
-    )),
-  ]);
 
-  Widget _emptyState() => Center(child: Padding(padding: const EdgeInsets.all(28), child: Column(
-    mainAxisSize: MainAxisSize.min, children: [
-      GlassPanel(padding: const EdgeInsets.all(20), radius: BorderRadius.circular(34), glow: true,
-        child: const Icon(Icons.auto_awesome_rounded, size: 40, color: TivaColors.cyan)),
-      const SizedBox(height: 20),
-      const Text('Let’s talk.', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 25)),
-      const SizedBox(height: 8),
-      const Text('Start a fresh conversation or open one from your history. Your chats are saved on this device.',
-        textAlign: TextAlign.center, style: TextStyle(color: TivaColors.muted, height: 1.5)),
-      const SizedBox(height: 18),
-      OutlinedButton.icon(onPressed: _newConversation, icon: const Icon(Icons.add), label: const Text('New conversation')),
-    ],
-  )));
-}
+
+  Future<void> _pickAttachments() async {
+    if (sending) return;
+
+    try {
+      final remaining = 5 - _pendingAttachments.length;
+
+      if (remaining <= 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('You can select up to 5 files.')),
+        );
+        return;
+      }
+
+      final selected = await FilePicker.pickFiles(
+        type: FileType.any,
+        dialogTitle: 'Select files for TIVA',
+      );
+
+      if (!mounted || selected.isEmpty) return;
+
+      final additions = <_PickedAttachment>[];
+      final rejected = <String>[];
+
+      for (final file in selected) {
+        if (additions.length >= remaining) {
+          rejected.add(file.name);
+          continue;
+        }
+
+        final knownLength = file.lengthSync();
+        final length = knownLength ?? await file.length() ?? 0;
+
+        if (length > 10 * 1024 * 1024) {
+          rejected.add('${file.name} (larger than 10 MB)');
+          continue;
+        }
+
+        final extension = (file.extension ??
+                (file.name.contains('.')
+                    ? file.name.split('.').last
+                    : ''))
+            .toLowerCase();
+
+        const imageExtensions = {
+          'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp',
+        };
+
+        Uint8List? preview;
+
+        // Load only small image previews into memory.
+        // Document bytes are not loaded or persisted here.
+        if (imageExtensions.contains(extension) &&
+            length <= 2 * 1024 * 1024) {
+          try {
+            preview = await file.readAsBytes();
+          } catch (_) {
+            preview = null;
+          }
+        }
+
+        additions.add(
+          _PickedAttachment(
+            file: file,
+            previewBytes: preview,
+          ),
+        );
+      }
+
+      if (!mounted) return;
+
+      setState(() => _pendingAttachments.addAll(additions));
+
+      if (rejected.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '${rejected.length} file(s) skipped. Maximum: 5 files, 10 MB each.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not open or read the selected files.'),
+        ),
+      );
+    }
+  }
+
+  void _removeAttachment(int index) {
+    if (index < 0 || index >= _pendingAttachments.length) return;
+    setState(() => _pendingAttachments.removeAt(index));
+  }
+
+  Widget _buildAttachmentTray() {
+    if (_pendingAttachments.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'ATTACHED FILES (${_pendingAttachments.length}/5)',
+            style: const TextStyle(
+              color: TivaColors.cyan,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1,
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 78,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _pendingAttachments.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final item = _pendingAttachments[index];
+                final name = item.file.name;
+                final isImage = item.previewBytes != null;
+
+                return Container(
+                  width: 220,
+                  padding: const EdgeInsets.all(7),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF202020),
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(
+                      color: TivaColors.cyan.withValues(alpha: .25),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: isImage
+                            ? Image.memory(
+                                item.previewBytes!,
+                                width: 48,
+                                height: 48,
+                                fit: BoxFit.cover,
+                              )
+                            : Container(
+                                width: 48,
+                                height: 48,
+                                color: TivaColors.cyan.withValues(alpha: .10),
+                                child: Icon(
+                                  Icons.insert_drive_file_outlined,
+                                  color: TivaColors.cyan,
+                                  size: 25,
+                                ),
+                              ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: TivaColors.text,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove $name',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _removeAttachment(index),
+                        icon: const Icon(
+                          Icons.close_rounded,
+                          size: 18,
+                          color: TivaColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 5),
+          const Text(
+            'File names are saved in chat history. File contents are not sent to the AI yet.',
+            style: TextStyle(
+              color: TivaColors.muted,
+              fontSize: 10,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 5, 14, 5),
+          child: Row(
+            children: [
+              DropdownButton<String>(
+                value: mode,
+                underline: const SizedBox.shrink(),
+                dropdownColor: TivaColors.surface,
+                style: const TextStyle(
+                  color: TivaColors.text,
+                  fontSize: 13,
+                ),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'companion',
+                    child: Text('Companion'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'jokes',
+                    child: Text('Jokes & Fun'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'coding',
+                    child: Text('Coding'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'research',
+                    child: Text('Research'),
+                  ),
+                ],
+                onChanged: sending
+                    ? null
+                    : (value) => setState(
+                          () => mode = value ?? 'companion',
+                        ),
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: 'Conversation history',
+                onPressed: _showHistory,
+                icon: const Icon(Icons.history_rounded),
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'More options',
+                onSelected: (value) {
+                  if (value == 'voice') {
+                    setState(() {
+                      voiceConversation = !voiceConversation;
+                    });
+                  } else if (value == 'copy') {
+                    _copyConversation();
+                  } else if (value == 'speak') {
+                    speakLatest();
+                  } else if (value == 'delete') {
+                    clearCurrentConversation();
+                  }
+                },
+                itemBuilder: (context) => [
+                  PopupMenuItem(
+                    value: 'voice',
+                    child: Text(
+                      voiceConversation
+                          ? 'Turn off voice replies'
+                          : 'Turn on voice replies',
+                    ),
+                  ),
+                  if (messages.isNotEmpty) ...[
+                    const PopupMenuItem(
+                      value: 'copy',
+                      child: Text('Copy conversation'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'speak',
+                      child: Text('Speak latest reply'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'delete',
+                      child: Text('Delete conversation'),
+                    ),
+                  ],
+                ],
+                icon: const Icon(Icons.more_horiz_rounded),
+              ),
+            ],
+          ),
+        ),
+
+        Expanded(
+          child: loadingHistory
+              ? const Center(
+                  child: CircularProgressIndicator(
+                    color: TivaColors.cyan,
+                  ),
+                )
+              : messages.isEmpty
+                  ? _emptyState()
+                  : ListView.builder(
+                      controller: scrollController,
+                      padding: const EdgeInsets.fromLTRB(17, 15, 17, 22),
+                      itemCount: messages.length + (sending ? 1 : 0),
+                      itemBuilder: (context, index) {
+                        if (index == messages.length) {
+                          return const _Bubble(
+                            isUser: false,
+                            text: 'TIVA is thinking…',
+                          );
+                        }
+
+                        final message = messages[index];
+                        final isUser = message.role == 'user';
+
+                        return _Bubble(
+                          isUser: isUser,
+                          text: message.content,
+                          attachments: message.attachments,
+                          onCopy: isUser
+                              ? null
+                              : () => _copyText(message.content),
+                          onSpeak: isUser
+                              ? null
+                              : () => _speakText(message.content),
+                          onCopyCode: isUser
+                              ? null
+                              : (code) => _copyText(
+                                    code,
+                                    label: 'Code copied',
+                                  ),
+                        );
+                      },
+                    ),
+        ),
+
+        if (error != null)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+            padding: const EdgeInsets.all(11),
+            decoration: BoxDecoration(
+              color: const Color(0xAA3A202B),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: Colors.redAccent.withValues(alpha: .3),
+              ),
+            ),
+            child: Text(
+              error!,
+              style: const TextStyle(
+                fontSize: 12,
+                height: 1.4,
+              ),
+            ),
+          ),
+
+        _buildAttachmentTray(),
+
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 7, 12, 13),
+          child: Container(
+            decoration: BoxDecoration(
+              color: const Color(0xFF191919),
+              borderRadius: BorderRadius.circular(27),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: .10),
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(
+                    left: 5,
+                    bottom: 5,
+                  ),
+                  child: IconButton(
+                    tooltip: 'Add attachment',
+                    onPressed: _pickAttachments,
+                    icon: const Icon(
+                      Icons.add_rounded,
+                      color: TivaColors.text,
+                    ),
+                  ),
+                ),
+
+                Expanded(
+                  child: TextField(
+                    controller: controller,
+                    minLines: 1,
+                    maxLines: 5,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => send(),
+                    decoration: InputDecoration(
+                      hintText: listening
+                          ? 'Listening…'
+                          : 'Message TIVA',
+                      filled: false,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 17,
+                      ),
+                    ),
+                  ),
+                ),
+
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 5),
+                  child: IconButton(
+                    tooltip: listening ? 'Stop listening' : 'Voice input',
+                    onPressed: sending ? null : toggleListening,
+                    icon: Icon(
+                      listening
+                          ? Icons.mic_rounded
+                          : Icons.mic_none_rounded,
+                      color: listening
+                          ? TivaColors.pink
+                          : TivaColors.muted,
+                    ),
+                  ),
+                ),
+
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 5),
+                  child: IconButton(
+                    tooltip: 'Start Live Voice',
+                    onPressed: sending ? null : openLiveVoice,
+                    icon: const Icon(
+                      Icons.graphic_eq_rounded,
+                      color: TivaColors.cyan,
+                    ),
+                  ),
+                ),
+
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 0, 7, 7),
+                  child: Container(
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: TivaColors.mint,
+                    ),
+                    child: IconButton(
+                      tooltip: 'Send message',
+                      onPressed: sending ? null : send,
+                      icon: const Icon(
+                        Icons.arrow_upward_rounded,
+                        color: Colors.black,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _emptyState() {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(22, 30, 22, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'What can I help with?',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 25,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -.5,
+                color: TivaColors.text,
+              ),
+            ),
+            const SizedBox(height: 27),
+            _suggestion(
+              Icons.lightbulb_outline_rounded,
+              'Explain something',
+              'Help me understand a difficult topic',
+              'Explain a difficult topic clearly, step by step.',
+            ),
+            const SizedBox(height: 10),
+            _suggestion(
+              Icons.code_rounded,
+              'Write or fix code',
+              'Help me build or debug a project',
+              'Help me write and debug code. Explain the solution.',
+            ),
+            const SizedBox(height: 10),
+            _suggestion(
+              Icons.travel_explore_rounded,
+              'Research a topic',
+              'Explore information and find answers',
+              'Research a topic and give me a clear, structured explanation.',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _suggestion(
+    IconData icon,
+    String title,
+    String subtitle,
+    String prompt,
+  ) {
+    return Material(
+      color: const Color(0xFF171717),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: sending ? null : () => submitPrompt(prompt),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(
+            horizontal: 15,
+            vertical: 13,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: .08),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                size: 22,
+                color: TivaColors.mint,
+              ),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: TivaColors.text,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: TivaColors.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(
+                Icons.arrow_forward_ios_rounded,
+                size: 13,
+                color: TivaColors.muted,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
 
 class _Bubble extends StatelessWidget {
   final bool isUser;
   final String text;
+  final List<Map<String, String>> attachments;
   final VoidCallback? onCopy;
   final VoidCallback? onSpeak;
   final ValueChanged<String>? onCopyCode;
@@ -518,36 +1143,89 @@ class _Bubble extends StatelessWidget {
   const _Bubble({
     required this.isUser,
     required this.text,
+    this.attachments = const [],
     this.onCopy,
     this.onSpeak,
     this.onCopyCode,
   });
 
   @override
-  Widget build(BuildContext context) => Align(
-    alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-    child: Container(
-      constraints: BoxConstraints(
-        maxWidth: MediaQuery.sizeOf(context).width * .84,
-      ),
-      margin: const EdgeInsets.only(bottom: 12),
-      child: GlassPanel(
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
-        radius: BorderRadius.only(
-          topLeft: const Radius.circular(19),
-          topRight: const Radius.circular(19),
-          bottomLeft: Radius.circular(isUser ? 19 : 5),
-          bottomRight: Radius.circular(isUser ? 5 : 19),
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: isUser
+          ? Alignment.centerRight
+          : Alignment.centerLeft,
+      child: Container(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width * .88,
         ),
-        tint: isUser ? const Color(0xFF193A30) : TivaColors.surface2,
-        blur: 0,
+        margin: const EdgeInsets.only(bottom: 20),
+        padding: isUser
+            ? const EdgeInsets.symmetric(
+                horizontal: 15,
+                vertical: 11,
+              )
+            : EdgeInsets.zero,
+        decoration: isUser
+            ? BoxDecoration(
+                color: const Color(0xFF24332D),
+                borderRadius: BorderRadius.circular(21),
+              )
+            : null,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (isUser && attachments.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: attachments.map((attachment) {
+                    return Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: .08),
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.insert_drive_file_outlined,
+                            size: 14,
+                            color: TivaColors.cyan,
+                          ),
+                          const SizedBox(width: 5),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 170),
+                            child: Text(
+                              attachment['name'] ?? 'Attachment',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: TivaColors.text,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
             if (isUser)
               SelectableText(
                 text,
-                style: const TextStyle(fontSize: 14, height: 1.48),
+                style: const TextStyle(
+                  fontSize: 14,
+                  height: 1.5,
+                  color: TivaColors.text,
+                ),
               )
             else
               _MarkdownContent(
@@ -568,7 +1246,11 @@ class _Bubble extends StatelessWidget {
                     ),
                     padding: EdgeInsets.zero,
                     onPressed: onCopy,
-                    icon: const Icon(Icons.copy_rounded, size: 17),
+                    icon: const Icon(
+                      Icons.copy_rounded,
+                      size: 17,
+                      color: TivaColors.muted,
+                    ),
                   ),
                   IconButton(
                     tooltip: 'Read response aloud',
@@ -579,7 +1261,11 @@ class _Bubble extends StatelessWidget {
                     ),
                     padding: EdgeInsets.zero,
                     onPressed: onSpeak,
-                    icon: const Icon(Icons.volume_up_rounded, size: 19),
+                    icon: const Icon(
+                      Icons.volume_up_rounded,
+                      size: 19,
+                      color: TivaColors.muted,
+                    ),
                   ),
                 ],
               ),
@@ -587,8 +1273,8 @@ class _Bubble extends StatelessWidget {
           ],
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _MarkdownSegment {

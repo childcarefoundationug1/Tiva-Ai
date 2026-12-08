@@ -130,6 +130,8 @@ jobs:
 
           app = re.search(r'<application\b[^>]*>', s)
 
+          if not app:
+              raise SystemExit("STOP: Android application element missing after permission insertion.")
 
           p.write_text(s)
           print("TIVA AI Android manifest configured successfully.")
@@ -140,6 +142,9 @@ jobs:
 
       - name: Generate Android launcher icons
         run: dart run flutter_launcher_icons
+
+      - name: Format Dart source
+        run: dart format lib/screens/chat_screen.dart lib/screens/shell_screen.dart lib/screens/voice_screen.dart
 
       - name: Analyze
         run: flutter analyze --no-fatal-infos

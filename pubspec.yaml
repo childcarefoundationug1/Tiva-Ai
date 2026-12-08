@@ -9,6 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  file_picker: ^13.5.0
   flutter_markdown_plus: ^1.0.12
   http: ^1.5.0
   firebase_core: ^5.2.0

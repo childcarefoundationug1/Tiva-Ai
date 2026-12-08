@@ -3,7 +3,6 @@ import '../theme/tiva_theme.dart';
 import '../widgets/glass_panel.dart';
 import 'home_screen.dart';
 import 'chat_screen.dart';
-import 'voice_screen.dart';
 import 'memory_screen.dart';
 import 'more_screen.dart';
 import 'settings_screen.dart';
@@ -54,6 +53,13 @@ class _ShellScreenState extends State<ShellScreen> {
     openPage(1);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       chatKey.currentState?.toggleListening();
+    });
+  }
+
+  void openLiveVoice() {
+    openPage(1);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      chatKey.currentState?.openLiveVoice();
     });
   }
 
@@ -136,7 +142,7 @@ class _ShellScreenState extends State<ShellScreen> {
                 label: 'Voice',
                 onTap: () {
                   Navigator.pop(context);
-                  openPage(2);
+                  openLiveVoice();
                 },
               ),
               _MenuEntry(
@@ -192,10 +198,13 @@ class _ShellScreenState extends State<ShellScreen> {
         onSendPrompt: sendHomePrompt,
         onAddAction: showAttachmentInfo,
         onVoiceInput: openHomeVoiceInput,
-        onVoiceMode: () => openPage(2),
+        onVoiceMode: openLiveVoice,
       ),
-      ChatScreen(key: chatKey),
-      const VoiceScreen(),
+      ChatScreen(
+        key: chatKey,
+        onAddAction: showAttachmentInfo,
+      ),
+      const SizedBox.shrink(),
       const SizedBox.shrink(),
       const MemoryScreen(),
       const SizedBox.shrink(),

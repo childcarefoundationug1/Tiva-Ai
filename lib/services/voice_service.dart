@@ -6,11 +6,14 @@ class VoiceService {
   final FlutterTts _tts = FlutterTts();
   bool _initialized = false;
   void Function(String message)? onRecognitionError;
+  void Function(String status)? onRecognitionStatus;
 
   Future<bool> initialize() async {
     if (_initialized) return true;
     _initialized = await _speech.initialize(
-      onStatus: (_) {},
+      onStatus: (status) {
+        onRecognitionStatus?.call(status);
+      },
       onError: (error) {
         onRecognitionError?.call(error.errorMsg);
       },
