@@ -1130,7 +1130,7 @@ class ChatScreenState extends State<ChatScreen> {
       ),
     );
   }
-
+}
 
 class _Bubble extends StatelessWidget {
   final bool isUser;
