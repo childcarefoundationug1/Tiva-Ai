@@ -196,19 +196,28 @@ jobs:
 
           # Add the desugaring library to dependencies.
           bounds = block_bounds(source, r'\bdependencies\s*\{')
+
+          if is_kts:
+              dependency = 'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
+          else:
+              dependency = "coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
+
           if bounds is None:
-              raise SystemExit("STOP: dependencies block not found.")
+              # Flutter's generated Gradle template may not contain
+              # a dependencies block. Create one at the top level.
+              source += "\n\ndependencies {\n    " + dependency + "\n}\n"
+          else:
+              opening, closing = bounds
+              block = source[opening + 1:closing]
 
-          opening, closing = bounds
-          block = source[opening + 1:closing]
-
-          if "desugar_jdk_libs:2.1.4" not in block:
-              if is_kts:
-                  dependency = 'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
-              else:
-                  dependency = "coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
-
-              source = source[:closing] + "\n    " + dependency + "\n" + source[closing:]
+              if "desugar_jdk_libs:2.1.4" not in block:
+                  source = (
+                      source[:closing]
+                      + "\n    "
+                      + dependency
+                      + "\n"
+                      + source[closing:]
+                  )
 
           # Verify all required settings before writing.
           if not re.search(r'(?m)^\s*compileSdk(?:Version)?\s*(?:=\s*)?35\s*$', source):
