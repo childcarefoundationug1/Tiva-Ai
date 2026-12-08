@@ -30,6 +30,41 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Install Android SDK Platform 36
+        run: |
+          set -euo pipefail
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "STOP: Android SDK directory not found: $SDK_ROOT"
+            exit 1
+          fi
+
+          SDKMANAGER="$(command -v sdkmanager || true)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit 2>/dev/null || true)"
+          fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "STOP: Android sdkmanager was not found."
+            exit 1
+          fi
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
+          set -o pipefail
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36"
+
+          if [ ! -d "$SDK_ROOT/platforms/android-36" ]; then
+            echo "STOP: Android SDK Platform 36 installation could not be verified."
+            exit 1
+          fi
+
+          echo "Android SDK Platform 36 is installed."
+
       - name: Generate Android project files
         run: flutter create --org com.example --platforms=android .
 
@@ -103,17 +138,17 @@ jobs:
           # Configure compile SDK.
           if is_kts:
               pattern = r'(?m)^(\s*)compileSdk\s*=\s*flutter\.compileSdkVersion\s*$'
-              replacement = r'\g<1>compileSdk = 35'
+              replacement = r'\g<1>compileSdk = 36'
           else:
               pattern = r'(?m)^(\s*)compileSdk(?:Version)?\s+flutter\.compileSdkVersion\s*$'
-              replacement = r'\g<1>compileSdkVersion 35'
+              replacement = r'\g<1>compileSdkVersion 36'
 
-          if re.search(r'(?m)^\s*compileSdk(?:Version)?\s*(?:=\s*)?35\s*$', source):
+          if re.search(r'(?m)^\s*compileSdk(?:Version)?\s*(?:=\s*)?36\s*$', source):
               pass
           else:
               source, count = re.subn(pattern, replacement, source, count=1)
               if count != 1:
-                  raise SystemExit("STOP: Could not safely set compile SDK to 35.")
+                  raise SystemExit("STOP: Could not safely set compile SDK to 36.")
 
 
           # Configure target SDK for Android 13+ notification permission.
@@ -220,7 +255,7 @@ jobs:
                   )
 
           # Verify all required settings before writing.
-          if not re.search(r'(?m)^\s*compileSdk(?:Version)?\s*(?:=\s*)?35\s*$', source):
+          if not re.search(r'(?m)^\s*compileSdk(?:Version)?\s*(?:=\s*)?36\s*$', source):
               raise SystemExit("STOP: compile SDK verification failed.")
 
           if "desugar_jdk_libs:2.1.4" not in source:
@@ -266,9 +301,9 @@ jobs:
               )
 
           version_parts = tuple(int(x) for x in agp_version.split("."))
-          if version_parts < (8, 6, 0):
+          if version_parts < (8, 10, 0):
               raise SystemExit(
-                  f"STOP: Android Gradle Plugin {agp_version} is below 8.6.0."
+                  f"STOP: Android Gradle Plugin {agp_version} is below 8.10.0 required for Android API 36."
               )
 
           print("Android Gradle Plugin:", agp_version)
@@ -276,7 +311,7 @@ jobs:
           gradle.write_text(source)
           print("Android notification Gradle configuration verified.")
           print("File:", gradle)
-          print("Compile SDK: 35")
+          print("Compile SDK: 36")
           print("Core-library desugaring: enabled")
           print("Desugaring library: 2.1.4")
           PYTHON
