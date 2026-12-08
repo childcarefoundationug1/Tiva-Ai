@@ -4,7 +4,7 @@ class TivaTranscriptNormalizer {
   static final List<RegExp> _brandContexts = [
     RegExp(
       r'\b((?:who\s+(?:created|made|founded|built|developed)|'
-      r'tell\s+me\s+about|what\s+is|what\'s|who\s+is|who\'s|'
+      r"tell\s+me\s+about|what\s+is|what's|who\s+is|who's|"
       r'how\s+does|what\s+can|founder\s+of|creator\s+of|'
       r'talk\s+to|speak\s+to|ask|use)\s+(?:the\s+)?)diva\b',
       caseSensitive: false,
