@@ -5,8 +5,10 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter/services.dart';
 import '../theme/tiva_theme.dart';
 import '../services/ai_service.dart';
+import '../services/tiva_notification_service.dart';
 import '../services/local_store.dart';
 import '../services/voice_service.dart';
+import '../services/tiva_transcript_normalizer.dart';
 import 'voice_screen.dart';
 import '../widgets/glass_panel.dart';
 import '../widgets/tiva_error_notice.dart';
@@ -326,6 +328,14 @@ class ChatScreenState extends State<ChatScreen> {
         }
       }
 
+      // Notify only after the AI response stream completed successfully.
+      // Notification errors must never affect chat or voice responses.
+      try {
+        await TivaNotificationService.instance.notifyAiResponse(reply);
+      } catch (_) {
+        // Keep the successful AI response intact.
+      }
+
       if (voiceConversation) {
         try {
           await voice.speak(reply);
@@ -586,10 +596,14 @@ class ChatScreenState extends State<ChatScreen> {
           _dictationCurrent = '';
         }
 
-        final combined = [
-          _dictationBaseText,
+        final recognizedSpeech = [
           _dictationCommitted,
           _dictationCurrent,
+        ].where((part) => part.isNotEmpty).join(' ');
+
+        final combined = [
+          _dictationBaseText,
+          TivaTranscriptNormalizer.normalize(recognizedSpeech),
         ].where((part) => part.isNotEmpty).join(' ');
 
         setState(() {

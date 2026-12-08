@@ -45,6 +45,7 @@ class VoiceService {
       listenOptions: SpeechListenOptions(
         partialResults: true,
         cancelOnError: true,
+        contextualPhrases: const ['TIVA', 'TIVA AI'],
       ),
     );
 

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../services/ai_service.dart';
 import '../services/local_store.dart';
 import '../services/voice_service.dart';
+import '../services/tiva_transcript_normalizer.dart';
 import '../theme/tiva_theme.dart';
 import '../widgets/tiva_error_notice.dart';
 
@@ -179,10 +180,12 @@ final List<Map<String, String>> voiceMessages = [];
   }
 
   String _combinedLiveTranscript() {
-    return [_liveCommitted, _liveCurrent]
+    final recognizedSpeech = [_liveCommitted, _liveCurrent]
         .where((part) => part.trim().isNotEmpty)
         .join(' ')
         .trim();
+
+    return TivaTranscriptNormalizer.normalize(recognizedSpeech);
   }
 
   // Merge recognition text while avoiding repeated overlap.
@@ -239,10 +242,11 @@ final List<Map<String, String>> voiceMessages = [];
     _liveSilenceTimer?.cancel();
     if (_microphoneMuted || !liveConversation) return;
 
-    // Submit only after 10 seconds without newly recognized speech.
-    // Short pauses and recognition restarts must not discard the transcript.
+    // Submit only after 8 uninterrupted seconds without speech activity.
+    // Speech activity resets the timer; short pauses and recognition restarts
+    // must not discard the accumulated transcript.
     _liveSilenceTimer = Timer(
-      const Duration(seconds: 10),
+      const Duration(seconds: 8),
       () async {
         if (!mounted ||
             !liveConversation ||

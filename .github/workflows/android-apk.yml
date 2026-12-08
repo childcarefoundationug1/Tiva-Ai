@@ -26,6 +26,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.50.2'
           channel: stable
           cache: true
 
@@ -79,6 +80,198 @@ jobs:
           print(f"Configured {gradle}: minimum SDK 23")
           PYTHON
 
+      - name: Configure notification plugin Android requirements
+        run: |
+          python - <<'PYTHON'
+          from pathlib import Path
+          import re
+          import sys
+
+          candidates = [
+              Path("android/app/build.gradle.kts"),
+              Path("android/app/build.gradle"),
+          ]
+
+          gradle = next((p for p in candidates if p.is_file()), None)
+
+          if gradle is None:
+              raise SystemExit("STOP: Android app Gradle file not found.")
+
+          source = gradle.read_text()
+          is_kts = gradle.suffix == ".kts"
+
+          # Configure compile SDK.
+          if is_kts:
+              pattern = r'(?m)^(\s*)compileSdk\s*=\s*flutter\.compileSdkVersion\s*$'
+              replacement = r'\g<1>compileSdk = 35'
+          else:
+              pattern = r'(?m)^(\s*)compileSdk(?:Version)?\s+flutter\.compileSdkVersion\s*$'
+              replacement = r'\g<1>compileSdkVersion 35'
+
+          if re.search(r'(?m)^\s*compileSdk(?:Version)?\s*(?:=\s*)?35\s*$', source):
+              pass
+          else:
+              source, count = re.subn(pattern, replacement, source, count=1)
+              if count != 1:
+                  raise SystemExit("STOP: Could not safely set compile SDK to 35.")
+
+
+          # Configure target SDK for Android 13+ notification permission.
+          if is_kts:
+              target_pattern = r'(?m)^(\s*)targetSdk\s*=\s*flutter\.targetSdkVersion\s*$'
+              target_replacement = r'\g<1>targetSdk = 35'
+              numeric_pattern = r'(?m)^(\s*)targetSdk\s*=\s*(\d+)\s*$'
+          else:
+              target_pattern = r'(?m)^(\s*)targetSdkVersion\s+flutter\.targetSdkVersion\s*$'
+              target_replacement = r'\g<1>targetSdkVersion 35'
+              numeric_pattern = r'(?m)^(\s*)targetSdkVersion\s+(\d+)\s*$'
+
+          numeric_match = re.search(numeric_pattern, source)
+
+          if numeric_match:
+              current_target = int(numeric_match.group(2))
+              if current_target < 33:
+                  source, count = re.subn(
+                      numeric_pattern,
+                      target_replacement,
+                      source,
+                      count=1,
+                  )
+                  if count != 1:
+                      raise SystemExit("STOP: Could not safely update target SDK.")
+          else:
+              source, count = re.subn(
+                  target_pattern,
+                  target_replacement,
+                  source,
+                  count=1,
+              )
+              if count != 1:
+                  raise SystemExit(
+                      "STOP: Could not locate the standard Flutter target SDK setting."
+                  )
+
+          target_match = re.search(numeric_pattern, source)
+          if not target_match or int(target_match.group(2)) < 33:
+              raise SystemExit("STOP: Target SDK verification failed.")
+
+          def block_bounds(text, declaration):
+              match = re.search(declaration, text)
+              if not match:
+                  return None
+
+              opening = text.find("{", match.start())
+              if opening < 0:
+                  return None
+
+              depth = 0
+              for index in range(opening, len(text)):
+                  if text[index] == "{":
+                      depth += 1
+                  elif text[index] == "}":
+                      depth -= 1
+                      if depth == 0:
+                          return opening, index
+
+              return None
+
+          # Enable Java API desugaring inside compileOptions.
+          bounds = block_bounds(source, r'\bcompileOptions\s*\{')
+          if bounds is None:
+              raise SystemExit("STOP: compileOptions block not found.")
+
+          opening, closing = bounds
+          block = source[opening + 1:closing]
+
+          if is_kts:
+              setting = "isCoreLibraryDesugaringEnabled = true"
+          else:
+              setting = "coreLibraryDesugaringEnabled true"
+
+          if not re.search(
+              r'(?m)^\s*(?:isCoreLibraryDesugaringEnabled|coreLibraryDesugaringEnabled)\s*(?:=)?\s*true\s*$',
+              block
+          ):
+              source = source[:closing] + "\n        " + setting + "\n    " + source[closing:]
+
+          # Add the desugaring library to dependencies.
+          bounds = block_bounds(source, r'\bdependencies\s*\{')
+          if bounds is None:
+              raise SystemExit("STOP: dependencies block not found.")
+
+          opening, closing = bounds
+          block = source[opening + 1:closing]
+
+          if "desugar_jdk_libs:2.1.4" not in block:
+              if is_kts:
+                  dependency = 'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
+              else:
+                  dependency = "coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
+
+              source = source[:closing] + "\n    " + dependency + "\n" + source[closing:]
+
+          # Verify all required settings before writing.
+          if not re.search(r'(?m)^\s*compileSdk(?:Version)?\s*(?:=\s*)?35\s*$', source):
+              raise SystemExit("STOP: compile SDK verification failed.")
+
+          if "desugar_jdk_libs:2.1.4" not in source:
+              raise SystemExit("STOP: desugaring dependency verification failed.")
+
+          if not re.search(
+              r'(?m)^\s*(?:isCoreLibraryDesugaringEnabled|coreLibraryDesugaringEnabled)\s*(?:=)?\s*true\s*$',
+              source
+          ):
+              raise SystemExit("STOP: desugaring flag verification failed.")
+
+
+          # Verify the Android Gradle Plugin required by this notification plugin.
+          gradle_candidates = [
+              Path("android/settings.gradle.kts"),
+              Path("android/settings.gradle"),
+              Path("android/build.gradle.kts"),
+              Path("android/build.gradle"),
+          ]
+
+          agp_version = None
+
+          patterns = [
+              r'''id\s*\(?\s*["']com\.android\.application["']\s*\)?\s+version\s+["'](\d+\.\d+(?:\.\d+)?)["']''',
+              r'''com\.android\.tools\.build:gradle:(\d+\.\d+(?:\.\d+)?)''',
+          ]
+
+          for candidate in gradle_candidates:
+              if not candidate.is_file():
+                  continue
+              text = candidate.read_text()
+              for pattern in patterns:
+                  match = re.search(pattern, text)
+                  if match:
+                      agp_version = match.group(1)
+                      break
+              if agp_version:
+                  break
+
+          if not agp_version:
+              raise SystemExit(
+                  "STOP: Could not identify the Android Gradle Plugin version."
+              )
+
+          version_parts = tuple(int(x) for x in agp_version.split("."))
+          if version_parts < (8, 6, 0):
+              raise SystemExit(
+                  f"STOP: Android Gradle Plugin {agp_version} is below 8.6.0."
+              )
+
+          print("Android Gradle Plugin:", agp_version)
+
+          gradle.write_text(source)
+          print("Android notification Gradle configuration verified.")
+          print("File:", gradle)
+          print("Compile SDK: 35")
+          print("Core-library desugaring: enabled")
+          print("Desugaring library: 2.1.4")
+          PYTHON
+
       - name: Configure Android application and permissions
         run: |
           python - <<'PY'
@@ -106,6 +299,7 @@ jobs:
           permissions = [
               "android.permission.INTERNET",
               "android.permission.RECORD_AUDIO",
+              "android.permission.POST_NOTIFICATIONS",
           ]
 
           additions = ""
@@ -143,8 +337,22 @@ jobs:
       - name: Generate Android launcher icons
         run: dart run flutter_launcher_icons
 
+      - name: Preserve notification icon in release builds
+        run: |
+          mkdir -p android/app/src/main/res/raw
+          cat > android/app/src/main/res/raw/keep.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources xmlns:tools="http://schemas.android.com/tools"
+              tools:keep="@mipmap/ic_launcher" />
+          XML
+          echo "Notification launcher icon protected from resource shrinking."
+
+
       - name: Format Dart source
-        run: dart format lib/screens/chat_screen.dart lib/screens/shell_screen.dart lib/screens/voice_screen.dart lib/services/ai_service.dart lib/widgets/tiva_error_notice.dart
+        run: dart format lib/screens/chat_screen.dart lib/screens/shell_screen.dart lib/screens/voice_screen.dart lib/services/ai_service.dart lib/widgets/tiva_error_notice.dart lib/services/tiva_transcript_normalizer.dart lib/services/voice_service.dart test/tiva_transcript_normalizer_test.dart lib/main.dart lib/screens/settings_screen.dart lib/services/tiva_notification_service.dart
+
+      - name: Test transcript normalizer
+        run: flutter test test/tiva_transcript_normalizer_test.dart
 
       - name: Analyze
         run: flutter analyze --no-fatal-infos
