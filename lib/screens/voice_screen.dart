@@ -43,6 +43,7 @@ class _VoiceScreenState extends State<VoiceScreen> with SingleTickerProviderStat
   bool _liveTurnSubmitted = false;
   Timer? _liveSilenceTimer;
   Timer? _liveRestartTimer;
+  DateTime? _lastLiveSoundDiagnosticAt;
   String _liveCommitted = '';
   String _liveCurrent = '';
   int _liveListenGeneration = 0;
@@ -73,14 +74,7 @@ final List<Map<String, String>> voiceMessages = [];
     voice.onRecognitionError = (message) {
       if (!mounted || !liveConversation || busy) return;
 
-      final partial = _liveCurrent.trim();
-      if (partial.isNotEmpty) {
-        _liveCommitted = [
-          _liveCommitted,
-          partial,
-        ].where((part) => part.trim().isNotEmpty).join(' ');
-        _liveCurrent = '';
-      }
+      _commitLiveCurrent();
 
       setState(() {
         soundLevel = 0;
@@ -100,6 +94,7 @@ final List<Map<String, String>> voiceMessages = [];
         return;
       }
 
+      _commitLiveCurrent();
       _scheduleLiveRestart();
     };
   }
@@ -188,6 +183,56 @@ final List<Map<String, String>> voiceMessages = [];
         .where((part) => part.trim().isNotEmpty)
         .join(' ')
         .trim();
+  }
+
+  // Merge recognition text while avoiding repeated overlap.
+  String _mergeLiveText(String existing, String incoming) {
+    final oldText = existing.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final newText = incoming.trim().replaceAll(RegExp(r'\s+'), ' ');
+
+    if (oldText.isEmpty) return newText;
+    if (newText.isEmpty) return oldText;
+
+    final oldWords = oldText.split(' ');
+    final newWords = newText.split(' ');
+
+    if (newText.toLowerCase() == oldText.toLowerCase() ||
+        oldText.toLowerCase().endsWith(' ${newText.toLowerCase()}')) {
+      return oldText;
+    }
+
+    if (newText.toLowerCase().startsWith('${oldText.toLowerCase()} ')) {
+      return newText;
+    }
+
+    var overlap = 0;
+    final maximum = oldWords.length < newWords.length
+        ? oldWords.length
+        : newWords.length;
+
+    for (var count = 1; count <= maximum; count++) {
+      final oldTail = oldWords.skip(oldWords.length - count);
+      final newHead = newWords.take(count);
+
+      if (oldTail.join(' ').toLowerCase() ==
+          newHead.join(' ').toLowerCase()) {
+        overlap = count;
+      }
+    }
+
+    return [
+      oldText,
+      ...newWords.skip(overlap),
+    ].join(' ');
+  }
+
+  // Preserve unfinished speech before recognition restarts.
+  void _commitLiveCurrent() {
+    final partial = _liveCurrent.trim();
+    if (partial.isEmpty) return;
+
+    _liveCommitted = _mergeLiveText(_liveCommitted, partial);
+    _liveCurrent = '';
   }
 
   void _scheduleLiveEndpoint() {
@@ -296,11 +341,10 @@ final List<Map<String, String>> voiceMessages = [];
           }
 
           if (isFinal && cleanWords.isNotEmpty) {
-            _liveCommitted = [
+            _liveCommitted = _mergeLiveText(
               _liveCommitted,
               cleanWords,
-            ].where((part) => part.trim().isNotEmpty).join(' ');
-
+            );
             _liveCurrent = '';
           }
 
@@ -323,6 +367,16 @@ final List<Map<String, String>> voiceMessages = [];
               !liveConversation ||
               generation != _liveListenGeneration) {
             return;
+          }
+
+          final diagnosticNow = DateTime.now();
+          if (_lastLiveSoundDiagnosticAt == null ||
+              diagnosticNow.difference(_lastLiveSoundDiagnosticAt!) >=
+                  const Duration(milliseconds: 500)) {
+            _lastLiveSoundDiagnosticAt = diagnosticNow;
+            debugPrint(
+              'TIVA_LIVE_SOUND_DIAG level=${level.toStringAsFixed(2)}',
+            );
           }
 
           final normalizedLevel =
