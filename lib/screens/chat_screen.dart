@@ -70,6 +70,7 @@ class ChatScreenState extends State<ChatScreen> {
   String? error;
   late String conversationId;
   String conversationTitle = 'New conversation';
+  int? _editingMessageIndex;
 
   @override
   void initState() {
@@ -92,6 +93,8 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   void _applyConversation(Map<String, dynamic> item) {
+    _editingMessageIndex = null;
+    controller.clear();
     conversationId = item['id'] as String;
     conversationTitle = item['title'] as String? ?? 'New conversation';
     _pendingAttachments.clear();
@@ -176,6 +179,93 @@ class ChatScreenState extends State<ChatScreen> {
     await send();
   }
 
+  Future<void> _beginEditMessage(int index) async {
+    if (sending || index < 0 || index >= messages.length) return;
+
+    if (_dictationActive || listening) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Stop voice dictation before editing a message.'),
+        ),
+      );
+      return;
+    }
+
+    if (_pendingAttachments.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Send or remove your selected attachments before editing.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final message = messages[index];
+    if (message.role != 'user') return;
+
+    if (message.attachments.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Messages with attachments cannot be edited. Send a new message instead.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (controller.text.trim().isNotEmpty) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Replace current draft?'),
+          content: const Text(
+            'Entering edit mode will replace the text currently in the composer.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Keep draft'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+      );
+
+      if (discard != true || !mounted) return;
+    }
+
+    if (!mounted ||
+        sending ||
+        index >= messages.length ||
+        messages[index].role != 'user' ||
+        messages[index].content != message.content) {
+      return;
+    }
+
+    setState(() {
+      _editingMessageIndex = index;
+      controller.text = message.content;
+      controller.selection = TextSelection.collapsed(
+        offset: controller.text.length,
+      );
+    });
+  }
+
+  void _cancelEditMessage() {
+    if (_editingMessageIndex == null) return;
+
+    setState(() {
+      _editingMessageIndex = null;
+      controller.clear();
+    });
+  }
+
   Future<void> send() async {
     if (sending) return;
 
@@ -213,6 +303,23 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
+    final editingIndex = _editingMessageIndex;
+
+    if (editingIndex != null &&
+        (editingIndex < 0 || editingIndex >= messages.length)) {
+      _cancelEditMessage();
+      return;
+    }
+
+    if (editingIndex != null && _pendingAttachments.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Remove attachments before editing a message.'),
+        ),
+      );
+      return;
+    }
+
     final attachmentMetadata = _pendingAttachments.map((item) {
       final name = item.file.name;
       final extension = item.file.extension ??
@@ -227,12 +334,14 @@ class ChatScreenState extends State<ChatScreen> {
 
     String? localWarning;
 
-    // A memory-storage failure must not discard the user's message.
-    try {
-      await _confirmMemory(text);
-    } catch (_) {
-      localWarning =
-          'Your message can still be sent, but the memory note could not be saved.';
+    // Editing an existing message must not trigger another memory prompt.
+    if (editingIndex == null) {
+      try {
+        await _confirmMemory(text);
+      } catch (_) {
+        localWarning =
+            'Your message can still be sent, but the memory note could not be saved.';
+      }
     }
 
     if (!mounted) return;
@@ -244,11 +353,17 @@ class ChatScreenState extends State<ChatScreen> {
             clean.length > 30 ? '${clean.substring(0, 30)}…' : clean;
       }
 
-      messages.add(_ChatMessage(
-        'user',
-        text,
-        attachments: attachmentMetadata,
-      ));
+      if (editingIndex != null) {
+        messages[editingIndex] = _ChatMessage('user', text);
+        messages.removeRange(editingIndex + 1, messages.length);
+        _editingMessageIndex = null;
+      } else {
+        messages.add(_ChatMessage(
+          'user',
+          text,
+          attachments: attachmentMetadata,
+        ));
+      }
 
       sending = true;
       error = localWarning;
@@ -457,6 +572,8 @@ class ChatScreenState extends State<ChatScreen> {
     setState(() {
       conversationId = _newId();
       conversationTitle = 'New conversation';
+      _editingMessageIndex = null;
+      controller.clear();
       messages.clear();
       _pendingAttachments.clear();
       error = null;
@@ -713,7 +830,7 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _pickAttachments() async {
-    if (sending) return;
+    if (sending || _editingMessageIndex != null) return;
 
     try {
       final remaining = 5 - _pendingAttachments.length;
@@ -1037,6 +1154,9 @@ class ChatScreenState extends State<ChatScreen> {
                           isUser: isUser,
                           text: message.content,
                           attachments: message.attachments,
+                          onEdit: isUser && !sending
+                              ? () => _beginEditMessage(index)
+                              : null,
                           onCopy: isUser
                               ? null
                               : () => _copyText(message.content),
@@ -1075,6 +1195,46 @@ class ChatScreenState extends State<ChatScreen> {
             ),
           ),
 
+        if (_editingMessageIndex != null)
+          Container(
+            margin: const EdgeInsets.fromLTRB(14, 5, 14, 2),
+            padding: const EdgeInsets.symmetric(
+              horizontal: 13,
+              vertical: 8,
+            ),
+            decoration: BoxDecoration(
+              color: TivaColors.cyan.withValues(alpha: .09),
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(
+                color: TivaColors.cyan.withValues(alpha: .25),
+              ),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.edit_outlined,
+                  size: 17,
+                  color: TivaColors.cyan,
+                ),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Editing message',
+                    style: TextStyle(
+                      color: TivaColors.cyan,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: sending ? null : _cancelEditMessage,
+                  child: const Text('Cancel'),
+                ),
+              ],
+            ),
+          ),
+
         _buildAttachmentTray(),
 
         Padding(
@@ -1097,7 +1257,9 @@ class ChatScreenState extends State<ChatScreen> {
                   ),
                   child: IconButton(
                     tooltip: 'Add attachment',
-                    onPressed: _pickAttachments,
+                    onPressed: sending || _editingMessageIndex != null
+                        ? null
+                        : _pickAttachments,
                     icon: const Icon(
                       Icons.add_rounded,
                       color: TivaColors.text,
@@ -1297,6 +1459,7 @@ class _Bubble extends StatelessWidget {
   final bool isUser;
   final String text;
   final List<Map<String, String>> attachments;
+  final VoidCallback? onEdit;
   final VoidCallback? onCopy;
   final VoidCallback? onSpeak;
   final ValueChanged<String>? onCopyCode;
@@ -1305,6 +1468,7 @@ class _Bubble extends StatelessWidget {
     required this.isUser,
     required this.text,
     this.attachments = const [],
+    this.onEdit,
     this.onCopy,
     this.onSpeak,
     this.onCopyCode,
@@ -1392,6 +1556,27 @@ class _Bubble extends StatelessWidget {
               _MarkdownContent(
                 text: text,
                 onCopyCode: onCopyCode,
+              ),
+            if (isUser && onEdit != null)
+              Align(
+                alignment: Alignment.centerRight,
+                child: IconButton(
+                  tooltip: attachments.isEmpty
+                      ? 'Edit message'
+                      : 'Messages with attachments cannot be edited',
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(
+                    minWidth: 34,
+                    minHeight: 34,
+                  ),
+                  padding: EdgeInsets.zero,
+                  onPressed: onEdit,
+                  icon: const Icon(
+                    Icons.edit_outlined,
+                    size: 16,
+                    color: TivaColors.muted,
+                  ),
+                ),
               ),
             if (!isUser && onCopy != null && onSpeak != null) ...[
               const SizedBox(height: 7),
