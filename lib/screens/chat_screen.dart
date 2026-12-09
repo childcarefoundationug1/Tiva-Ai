@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
 import '../theme/tiva_theme.dart';
 import '../services/ai_service.dart';
 import '../services/tiva_notification_service.dart';
@@ -17,11 +18,13 @@ class _ChatMessage {
   final String role;
   final String content;
   final List<Map<String, String>> attachments;
+  final DateTime? sentAt;
 
   const _ChatMessage(
     this.role,
     this.content, {
     this.attachments = const [],
+    this.sentAt,
   });
 }
 
@@ -71,6 +74,7 @@ class ChatScreenState extends State<ChatScreen> {
   late String conversationId;
   String conversationTitle = 'New conversation';
   int? _editingMessageIndex;
+  int? _selectedMessageIndex;
 
   @override
   void initState() {
@@ -94,6 +98,7 @@ class ChatScreenState extends State<ChatScreen> {
 
   void _applyConversation(Map<String, dynamic> item) {
     _editingMessageIndex = null;
+    _selectedMessageIndex = null;
     controller.clear();
     conversationId = item['id'] as String;
     conversationTitle = item['title'] as String? ?? 'New conversation';
@@ -118,6 +123,7 @@ class ChatScreenState extends State<ChatScreen> {
             m['role']?.toString() ?? '',
             m['content']?.toString() ?? '',
             attachments: savedAttachments,
+            sentAt: DateTime.tryParse(m['sentAt']?.toString() ?? ''),
           );
         }),
       );
@@ -132,6 +138,7 @@ class ChatScreenState extends State<ChatScreen> {
     final payload = messages.map((m) => <String, dynamic>{
       'role': m.role,
       'content': m.content,
+      if (m.sentAt != null) 'sentAt': m.sentAt!.toIso8601String(),
       if (m.attachments.isNotEmpty) 'attachments': m.attachments,
     }).toList();
     if (payload.isEmpty) return;
@@ -250,6 +257,7 @@ class ChatScreenState extends State<ChatScreen> {
 
     setState(() {
       _editingMessageIndex = index;
+      _selectedMessageIndex = null;
       controller.text = message.content;
       controller.selection = TextSelection.collapsed(
         offset: controller.text.length,
@@ -354,7 +362,10 @@ class ChatScreenState extends State<ChatScreen> {
       }
 
       if (editingIndex != null) {
-        messages[editingIndex] = _ChatMessage('user', text);
+        final originalSentAt = messages[editingIndex].sentAt ?? DateTime.now();
+        messages[editingIndex] = _ChatMessage(
+          'user', text, sentAt: originalSentAt,
+        );
         messages.removeRange(editingIndex + 1, messages.length);
         _editingMessageIndex = null;
       } else {
@@ -362,6 +373,7 @@ class ChatScreenState extends State<ChatScreen> {
           'user',
           text,
           attachments: attachmentMetadata,
+          sentAt: DateTime.now(),
         ));
       }
 
@@ -523,16 +535,23 @@ class ChatScreenState extends State<ChatScreen> {
           mode: mode,
           onMessagesChanged: (updatedMessages) async {
             if (!mounted) return;
+            final previousMessages = List<_ChatMessage>.from(messages);
 
             setState(() {
               messages
                 ..clear()
-                ..addAll(updatedMessages.map(
-                  (m) => _ChatMessage(
-                    m['role'] ?? '',
+                ..addAll(updatedMessages.asMap().entries.map((entry) {
+                  final m = entry.value;
+                  final role = m['role'] ?? '';
+                  final previous = entry.key < previousMessages.length
+                      ? previousMessages[entry.key] : null;
+                  return _ChatMessage(
+                    role,
                     m['content'] ?? '',
-                  ),
-                ));
+                    sentAt: previous != null && previous.role == role
+                        ? previous.sentAt : DateTime.now(),
+                  );
+                }));
 
               if (conversationTitle == 'New conversation' &&
                   messages.isNotEmpty) {
@@ -573,6 +592,7 @@ class ChatScreenState extends State<ChatScreen> {
       conversationId = _newId();
       conversationTitle = 'New conversation';
       _editingMessageIndex = null;
+      _selectedMessageIndex = null;
       controller.clear();
       messages.clear();
       _pendingAttachments.clear();
@@ -752,6 +772,117 @@ class ChatScreenState extends State<ChatScreen> {
         listening = false;
         error = 'Speech recognition stopped or is unavailable. Check microphone permission and Android speech services.';
       });
+    }
+  }
+
+  String _formatMessageSentDate(DateTime? sentAt) {
+    if (sentAt == null) return 'Sent date unavailable';
+    final value = sentAt.toLocal();
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final hour = value.hour % 12 == 0 ? 12 : value.hour % 12;
+    final minute = value.minute.toString().padLeft(2, '0');
+    final period = value.hour < 12 ? 'AM' : 'PM';
+    return '${value.day} ${months[value.month - 1]} ${value.year} • '
+        '$hour:$minute $period';
+  }
+
+  Future<void> _showUserMessageActions(int index) async {
+    if (index < 0 || index >= messages.length) return;
+    final message = messages[index];
+    if (message.role != 'user') return;
+
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: TivaColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: TivaColors.muted.withValues(alpha: .45),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 15, 10, 8),
+                child: Row(
+                  children: [
+                    const Icon(Icons.schedule_rounded,
+                        size: 17, color: TivaColors.cyan),
+                    const SizedBox(width: 8),
+                    Text(
+                      _formatMessageSentDate(message.sentAt),
+                      style: const TextStyle(
+                        color: TivaColors.muted, fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: const Text('Edit'),
+                enabled: !sending && message.attachments.isEmpty,
+                onTap: sending || message.attachments.isNotEmpty
+                    ? null : () => Navigator.pop(sheetContext, 'edit'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.select_all_rounded),
+                title: const Text('Select'),
+                onTap: () => Navigator.pop(sheetContext, 'select'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.copy_rounded),
+                title: const Text('Copy'),
+                onTap: () => Navigator.pop(sheetContext, 'copy'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.share_outlined),
+                title: const Text('Share'),
+                onTap: () => Navigator.pop(sheetContext, 'share'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (!mounted || action == null) return;
+
+    switch (action) {
+      case 'edit':
+        await _beginEditMessage(index);
+        break;
+      case 'select':
+        setState(() => _selectedMessageIndex = index);
+        break;
+      case 'copy':
+        await _copyText(message.content, label: 'Prompt copied');
+        break;
+      case 'share':
+        try {
+          await SharePlus.instance.share(
+            ShareParams(text: message.content, title: 'TIVA AI prompt'),
+          );
+        } catch (_) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Could not open the share menu.')),
+            );
+          }
+        }
+        break;
     }
   }
 
@@ -1154,9 +1285,10 @@ class ChatScreenState extends State<ChatScreen> {
                           isUser: isUser,
                           text: message.content,
                           attachments: message.attachments,
-                          onEdit: isUser && !sending
-                              ? () => _beginEditMessage(index)
+                          onLongPress: isUser
+                              ? () => _showUserMessageActions(index)
                               : null,
+                          selectable: _selectedMessageIndex == index,
                           onCopy: isUser
                               ? null
                               : () => _copyText(message.content),
@@ -1459,7 +1591,8 @@ class _Bubble extends StatelessWidget {
   final bool isUser;
   final String text;
   final List<Map<String, String>> attachments;
-  final VoidCallback? onEdit;
+  final VoidCallback? onLongPress;
+  final bool selectable;
   final VoidCallback? onCopy;
   final VoidCallback? onSpeak;
   final ValueChanged<String>? onCopyCode;
@@ -1468,7 +1601,8 @@ class _Bubble extends StatelessWidget {
     required this.isUser,
     required this.text,
     this.attachments = const [],
-    this.onEdit,
+    this.onLongPress,
+    this.selectable = false,
     this.onCopy,
     this.onSpeak,
     this.onCopyCode,
@@ -1476,7 +1610,10 @@ class _Bubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Align(
+    return GestureDetector(
+      onLongPress: onLongPress,
+      behavior: HitTestBehavior.opaque,
+      child: Align(
       alignment: isUser
           ? Alignment.centerRight
           : Alignment.centerLeft,
@@ -1543,8 +1680,17 @@ class _Bubble extends StatelessWidget {
                   }).toList(),
                 ),
               ),
-            if (isUser)
+            if (isUser && selectable)
               SelectableText(
+                text,
+                style: const TextStyle(
+                  fontSize: 14,
+                  height: 1.5,
+                  color: TivaColors.text,
+                ),
+              )
+            else if (isUser)
+              Text(
                 text,
                 style: const TextStyle(
                   fontSize: 14,
@@ -1556,27 +1702,6 @@ class _Bubble extends StatelessWidget {
               _MarkdownContent(
                 text: text,
                 onCopyCode: onCopyCode,
-              ),
-            if (isUser && onEdit != null)
-              Align(
-                alignment: Alignment.centerRight,
-                child: IconButton(
-                  tooltip: attachments.isEmpty
-                      ? 'Edit message'
-                      : 'Messages with attachments cannot be edited',
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(
-                    minWidth: 34,
-                    minHeight: 34,
-                  ),
-                  padding: EdgeInsets.zero,
-                  onPressed: onEdit,
-                  icon: const Icon(
-                    Icons.edit_outlined,
-                    size: 16,
-                    color: TivaColors.muted,
-                  ),
-                ),
               ),
             if (!isUser && onCopy != null && onSpeak != null) ...[
               const SizedBox(height: 7),
@@ -1618,6 +1743,7 @@ class _Bubble extends StatelessWidget {
             ],
           ],
         ),
+      ),
       ),
     );
   }

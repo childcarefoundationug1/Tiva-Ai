@@ -21,6 +21,7 @@ class LocalStore {
                 .map((m) => <String, dynamic>{
                       'role': m['role']?.toString() ?? '',
                       'content': m['content']?.toString() ?? '',
+                      if (m['sentAt'] is String) 'sentAt': m['sentAt'],
                       if (m['attachments'] is List)
                         'attachments': (m['attachments'] as List)
                             .whereType<Map>()
