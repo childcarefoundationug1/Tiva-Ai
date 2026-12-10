@@ -1,0 +1,51 @@
+name: TIVA Cloudflare Backend Tests
+
+on:
+  workflow_dispatch:
+
+  push:
+    paths:
+      - 'cloudflare/**'
+      - '.github/workflows/cloudflare-tests.yml'
+
+  pull_request:
+    paths:
+      - 'cloudflare/**'
+      - '.github/workflows/cloudflare-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Cloudflare Worker and Subscription Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - name: Display Node.js and SQLite versions
+        run: |
+          node --version
+          node --input-type=module -e \
+            "import { DatabaseSync } from 'node:sqlite'; console.log('SQLite:', process.versions.sqlite ?? 'available')"
+
+      - name: Check JavaScript syntax
+        run: |
+          set -euo pipefail
+
+          node --check cloudflare/worker.js
+          node --check cloudflare/tests/worker.integration.test.mjs
+          node --check cloudflare/tests/subscription.sqlite.test.mjs
+
+      - name: Run Cloudflare regression tests
+        run: |
+          node --test \
+            cloudflare/tests/worker.integration.test.mjs \
+            cloudflare/tests/subscription.sqlite.test.mjs

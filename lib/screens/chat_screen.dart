@@ -1372,6 +1372,7 @@ class ChatScreenState extends State<ChatScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 7, 12, 13),
           child: Container(
+            padding: const EdgeInsets.fromLTRB(7, 5, 7, 5),
             decoration: BoxDecoration(
               color: const Color(0xFF191919),
               borderRadius: BorderRadius.circular(27),
@@ -1379,93 +1380,84 @@ class ChatScreenState extends State<ChatScreen> {
                 color: Colors.white.withValues(alpha: .10),
               ),
             ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(
-                    left: 5,
-                    bottom: 5,
-                  ),
-                  child: IconButton(
-                    tooltip: 'Add attachment',
-                    onPressed: sending || _editingMessageIndex != null
-                        ? null
-                        : _pickAttachments,
-                    icon: const Icon(
-                      Icons.add_rounded,
-                      color: TivaColors.text,
-                    ),
-                  ),
-                ),
-
-                Expanded(
-                  child: TextField(
-                    controller: controller,
-                    minLines: 1,
-                    maxLines: 5,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => send(),
-                    decoration: InputDecoration(
-                      hintText: listening
-                          ? 'Listening…'
-                          : 'Message TIVA',
-                      filled: false,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 17,
-                      ),
-                    ),
-                  ),
-                ),
-
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 5),
-                  child: IconButton(
-                    tooltip: listening ? 'Stop listening' : 'Voice input',
-                    onPressed: sending ? null : toggleListening,
-                    icon: Icon(
-                      listening
-                          ? Icons.mic_rounded
-                          : Icons.mic_none_rounded,
-                      color: listening
-                          ? TivaColors.pink
-                          : TivaColors.muted,
-                    ),
-                  ),
-                ),
-
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 5),
-                  child: IconButton(
-                    tooltip: 'Start Live Voice',
-                    onPressed: sending ? null : openLiveVoice,
-                    icon: const Icon(
-                      Icons.graphic_eq_rounded,
-                      color: TivaColors.cyan,
-                    ),
-                  ),
-                ),
-
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 0, 7, 7),
-                  child: Container(
-                    decoration: const BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: TivaColors.mint,
-                    ),
-                    child: IconButton(
-                      tooltip: 'Send message',
-                      onPressed: sending ? null : send,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    IconButton(
+                      tooltip: 'Add attachment',
+                      onPressed: sending || _editingMessageIndex != null
+                          ? null
+                          : _pickAttachments,
                       icon: const Icon(
-                        Icons.arrow_upward_rounded,
-                        color: Colors.black,
+                        Icons.add_rounded,
+                        color: TivaColors.text,
                       ),
                     ),
-                  ),
+                    Expanded(
+                      child: TextField(
+                        controller: controller,
+                        minLines: 1,
+                        maxLines: 5,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => send(),
+                        decoration: InputDecoration(
+                          hintText: listening
+                              ? 'Listening…'
+                              : 'Message TIVA',
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 13,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                Row(
+                  children: [
+                    const Spacer(),
+                    IconButton(
+                      tooltip: listening ? 'Stop listening' : 'Voice input',
+                      onPressed: sending ? null : toggleListening,
+                      icon: Icon(
+                        listening
+                            ? Icons.mic_rounded
+                            : Icons.mic_none_rounded,
+                        color: listening
+                            ? TivaColors.pink
+                            : TivaColors.muted,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Start Live Voice',
+                      onPressed: sending ? null : openLiveVoice,
+                      icon: const Icon(
+                        Icons.graphic_eq_rounded,
+                        color: TivaColors.cyan,
+                      ),
+                    ),
+                    Container(
+                      decoration: const BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: TivaColors.mint,
+                      ),
+                      child: IconButton(
+                        tooltip: 'Send message',
+                        onPressed: sending ? null : send,
+                        icon: const Icon(
+                          Icons.arrow_upward_rounded,
+                          color: Colors.black,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -1478,39 +1470,86 @@ class ChatScreenState extends State<ChatScreen> {
   Widget _emptyState() {
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(22, 30, 22, 20),
+        padding: const EdgeInsets.fromLTRB(22, 30, 22, 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 13,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: TivaColors.mint.withValues(alpha: .10),
+                  borderRadius: BorderRadius.circular(30),
+                  border: Border.all(
+                    color: TivaColors.mint.withValues(alpha: .22),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 15,
+                      color: TivaColors.mint,
+                    ),
+                    const SizedBox(width: 7),
+                    const Text(
+                      'TIVA AI',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.2,
+                        color: TivaColors.text,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 23),
             const Text(
-              'What can I help with?',
+              'Ready when you are.',
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 25,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -.5,
+                fontSize: 27,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -.8,
                 color: TivaColors.text,
               ),
             ),
-            const SizedBox(height: 27),
+            const SizedBox(height: 9),
+            const Text(
+              'What would you like to understand, create or explore today?',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.5,
+                color: TivaColors.muted,
+              ),
+            ),
+            const SizedBox(height: 30),
             _suggestion(
               Icons.lightbulb_outline_rounded,
               'Explain something',
-              'Help me understand a difficult topic',
+              'Understand difficult topics step by step',
               'Explain a difficult topic clearly, step by step.',
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _suggestion(
               Icons.code_rounded,
               'Write or fix code',
-              'Help me build or debug a project',
+              'Build projects and solve coding problems',
               'Help me write and debug code. Explain the solution.',
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _suggestion(
               Icons.travel_explore_rounded,
               'Research a topic',
-              'Explore information and find answers',
+              'Explore information and discover answers',
               'Research a topic and give me a clear, structured explanation.',
             ),
           ],
@@ -1527,30 +1566,38 @@ class ChatScreenState extends State<ChatScreen> {
   ) {
     return Material(
       color: const Color(0xFF171717),
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(18),
       child: InkWell(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         onTap: sending ? null : () => submitPrompt(prompt),
         child: Container(
           width: double.infinity,
           padding: const EdgeInsets.symmetric(
             horizontal: 15,
-            vertical: 13,
+            vertical: 15,
           ),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: Colors.white.withValues(alpha: .08),
+              color: Colors.white.withValues(alpha: .09),
             ),
           ),
           child: Row(
             children: [
-              Icon(
-                icon,
-                size: 22,
-                color: TivaColors.mint,
+              Container(
+                width: 43,
+                height: 43,
+                decoration: BoxDecoration(
+                  color: TivaColors.mint.withValues(alpha: .11),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: Icon(
+                  icon,
+                  size: 22,
+                  color: TivaColors.mint,
+                ),
               ),
-              const SizedBox(width: 13),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1559,25 +1606,27 @@ class ChatScreenState extends State<ChatScreen> {
                       title,
                       style: const TextStyle(
                         fontSize: 13,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w700,
                         color: TivaColors.text,
                       ),
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 5),
                     Text(
                       subtitle,
                       style: const TextStyle(
                         fontSize: 11,
+                        height: 1.35,
                         color: TivaColors.muted,
                       ),
                     ),
                   ],
                 ),
               ),
-              const Icon(
+              const SizedBox(width: 8),
+              Icon(
                 Icons.arrow_forward_ios_rounded,
                 size: 13,
-                color: TivaColors.muted,
+                color: TivaColors.muted.withValues(alpha: .8),
               ),
             ],
           ),

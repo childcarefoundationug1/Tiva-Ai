@@ -70,25 +70,6 @@ class _ShellScreenState extends State<ShellScreen> {
     });
   }
 
-  void showUpgradeInfo() {
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: TivaColors.surface,
-        title: const Text('TIVA Upgrade'),
-        content: const Text(
-          'Upgrade plans and subscriptions have not been connected yet.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
-  }
-
   void showMenu() {
     showModalBottomSheet<void>(
       context: context,
@@ -208,7 +189,6 @@ class _ShellScreenState extends State<ShellScreen> {
             children: [
               _TopBar(
                 onMenu: showMenu,
-                onUpgrade: showUpgradeInfo,
                 onNewChat: startNewChat,
               ),
               Expanded(
@@ -228,12 +208,10 @@ class _ShellScreenState extends State<ShellScreen> {
 
 class _TopBar extends StatelessWidget {
   final VoidCallback onMenu;
-  final VoidCallback onUpgrade;
   final VoidCallback onNewChat;
 
   const _TopBar({
     required this.onMenu,
-    required this.onUpgrade,
     required this.onNewChat,
   });
 
@@ -250,28 +228,6 @@ class _TopBar extends StatelessWidget {
                 onPressed: onMenu,
                 icon: const Icon(Icons.menu_rounded),
                 tooltip: 'Menu',
-              ),
-            ),
-          ),
-          Material(
-            color: TivaColors.surface,
-            borderRadius: BorderRadius.circular(22),
-            child: InkWell(
-              onTap: onUpgrade,
-              borderRadius: BorderRadius.circular(22),
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.auto_awesome_rounded,
-                        size: 15, color: TivaColors.mint),
-                    SizedBox(width: 6),
-                    Text('Upgrade',
-                        style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.w800)),
-                  ],
-                ),
               ),
             ),
           ),
