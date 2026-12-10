@@ -1,5 +1,6 @@
 import { createWorkersAiRunner } from "./agent/workers-ai-runner.mjs";
 import { createAgentOrchestrator } from "./agent/orchestrator.mjs";
+import { createWikimediaResearchTool } from "./agent/web-research.mjs";
 
 const VERSION = "2.0.1";
 const MODEL = "@cf/zai-org/glm-4.7-flash";
@@ -510,11 +511,23 @@ async function agent(request, env) {
   try {
     const runModel = createWorkersAiRunner(env.AI);
 
+    const wikipediaSearch = createWikimediaResearchTool();
+
     const orchestrator = createAgentOrchestrator({
       runModel,
       model: MODEL,
-      tools: {},
-      toolDescriptions: {},
+      tools: {
+        wikipedia_search: wikipediaSearch
+      },
+      toolDescriptions: {
+        wikipedia_search:
+          "Search Wikipedia for factual background research. Returns up to five article titles, summaries and source links."
+      },
+      authorize: async ({ tool, context }) =>
+        tool === "wikipedia_search" &&
+        context.userId === auth.firebaseUid &&
+        typeof context.requestId === "string" &&
+        context.requestId.length > 0,
       maxRounds: 3,
       maxToolExecutions: 1,
       maxStepsPerPlan: 3,

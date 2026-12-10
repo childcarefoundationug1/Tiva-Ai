@@ -3132,3 +3132,123 @@ test("Agent endpoint safely rejects unexpected model response shapes", async () 
   assert.ok(!body.includes("PRIVATE_MODEL_DATA"));
   assert.match(body, /could not complete this request/i);
 });
+
+test("Agent endpoint executes authorized Wikipedia research", async () => {
+  let modelCalls = 0;
+  let providerCalls = 0;
+  let receivedToolOutput = false;
+
+  const response = await invoke({
+    path: "/v1/agent",
+
+    aiRun: async (model, options) => {
+      modelCalls++;
+
+      assert.equal(model, "@cf/zai-org/glm-4.7-flash");
+
+      if (modelCalls === 1) {
+        assert.ok(
+          options.messages[0].content.includes("wikipedia_search")
+        );
+
+        return {
+          response: JSON.stringify({
+            type: "tool_plan",
+            steps: [{
+              tool: "wikipedia_search",
+              input: { query: "Artificial intelligence" }
+            }]
+          })
+        };
+      }
+
+      receivedToolOutput = options.messages.some(message =>
+        message.content.includes("UNTRUSTED TOOL OUTPUT") &&
+        message.content.includes("Artificial intelligence")
+      );
+
+      return {
+        response: JSON.stringify({
+          type: "final",
+          answer: "I found Wikipedia research about artificial intelligence."
+        })
+      };
+    },
+
+    fetchMock: async (input, init) => {
+      providerCalls++;
+
+      const url = new URL(
+        typeof input === "string" ? input : input.url
+      );
+
+      assert.equal(url.origin, "https://en.wikipedia.org");
+      assert.equal(url.pathname, "/w/api.php");
+      assert.equal(init.method, "GET");
+
+      return Response.json({
+        query: {
+          search: [{
+            pageid: 123,
+            title: "Artificial intelligence",
+            snippet: "Artificial intelligence is a field of computer science."
+          }]
+        }
+      });
+    }
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(data.success, true);
+  assert.equal(data.agent.toolExecutions, 1);
+  assert.equal(data.agent.rounds, 2);
+  assert.equal(modelCalls, 2);
+  assert.equal(providerCalls, 1);
+  assert.equal(receivedToolOutput, true);
+});
+
+test("Agent endpoint safely handles Wikipedia provider failures", async () => {
+  let modelCalls = 0;
+  let providerCalls = 0;
+
+  const response = await invoke({
+    path: "/v1/agent",
+
+    aiRun: async () => {
+      modelCalls++;
+
+      if (modelCalls === 1) {
+        return {
+          response: JSON.stringify({
+            type: "tool_plan",
+            steps: [{
+              tool: "wikipedia_search",
+              input: { query: "TIVA AI" }
+            }]
+          })
+        };
+      }
+
+      return {
+        response: JSON.stringify({
+          type: "final",
+          answer: "I could not retrieve research at the moment."
+        })
+      };
+    },
+
+    fetchMock: async () => {
+      providerCalls++;
+      throw new Error("PRIVATE_WIKIPEDIA_PROVIDER_SECRET");
+    }
+  });
+
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.ok(!body.includes("PRIVATE_WIKIPEDIA_PROVIDER_SECRET"));
+  assert.equal(modelCalls, 2);
+  assert.equal(providerCalls, 1);
+});
