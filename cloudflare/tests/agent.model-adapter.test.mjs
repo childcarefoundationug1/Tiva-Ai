@@ -1,0 +1,223 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { requestAgentPlan } from "../agent/model-adapter.mjs";
+
+const MODEL = "@cf/zai-org/glm-4.7-flash";
+
+const messages = [
+  { role: "user", content: "Calculate 250 multiplied by 40." }
+];
+
+const tools = [
+  {
+    name: "calculate",
+    description: "Perform an arithmetic calculation."
+  }
+];
+
+test("Adapter requests and parses a final answer", async () => {
+  let receivedModel;
+  let receivedOptions;
+
+  const result = await requestAgentPlan({
+    runModel: async (model, options) => {
+      receivedModel = model;
+      receivedOptions = options;
+
+      return {
+        response: JSON.stringify({
+          type: "final",
+          answer: "The answer is 10000."
+        })
+      };
+    },
+    model: MODEL,
+    messages,
+    systemPrompt: "TRUSTED_BASE_PROMPT"
+  });
+
+  assert.equal(receivedModel, MODEL);
+  assert.equal(receivedOptions.stream, false);
+  assert.ok(receivedOptions.messages[0].content.startsWith(
+    "TRUSTED_BASE_PROMPT\n\n"
+  ));
+  assert.equal(result.type, "final");
+  assert.equal(result.answer, "The answer is 10000.");
+});
+
+test("Adapter accepts a valid registered-tool plan", async () => {
+  const result = await requestAgentPlan({
+    runModel: async () => ({
+      response: JSON.stringify({
+        type: "tool_plan",
+        steps: [
+          {
+            tool: "calculate",
+            input: {
+              operation: "multiply",
+              a: 250,
+              b: 40
+            }
+          }
+        ]
+      })
+    }),
+    model: MODEL,
+    messages,
+    tools
+  });
+
+  assert.equal(result.type, "tool_plan");
+  assert.equal(result.steps[0].tool, "calculate");
+});
+
+test("Adapter supports a direct string model response", async () => {
+  const result = await requestAgentPlan({
+    runModel: async () => JSON.stringify({
+      type: "final",
+      answer: "Hello from TIVA."
+    }),
+    model: MODEL,
+    messages
+  });
+
+  assert.equal(result.answer, "Hello from TIVA.");
+});
+
+test("Adapter supports a choices-based model response", async () => {
+  const result = await requestAgentPlan({
+    runModel: async () => ({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            type: "final",
+            answer: "Hello."
+          })
+        }
+      }]
+    }),
+    model: MODEL,
+    messages
+  });
+
+  assert.equal(result.type, "final");
+});
+
+test("Adapter rejects an invalid model response", async () => {
+  await assert.rejects(
+    requestAgentPlan({
+      runModel: async () => ({ unexpected: true }),
+      model: MODEL,
+      messages
+    }),
+    /invalid response/
+  );
+});
+
+test("Adapter rejects malformed planner JSON", async () => {
+  await assert.rejects(
+    requestAgentPlan({
+      runModel: async () => ({ response: "not JSON" }),
+      model: MODEL,
+      messages
+    }),
+    /valid JSON/
+  );
+});
+
+test("Adapter rejects missing model runner", async () => {
+  await assert.rejects(
+    requestAgentPlan({
+      model: MODEL,
+      messages
+    }),
+    /model runner/
+  );
+});
+
+test("Adapter rejects invalid message roles", async () => {
+  await assert.rejects(
+    requestAgentPlan({
+      runModel: async () => ({}),
+      model: MODEL,
+      messages: [{ role: "tool", content: "result" }]
+    }),
+    /planning message/
+  );
+});
+
+test("Adapter rejects duplicate tool definitions", async () => {
+  await assert.rejects(
+    requestAgentPlan({
+      runModel: async () => ({}),
+      model: MODEL,
+      messages,
+      tools: [
+        ...tools,
+        ...tools
+      ]
+    }),
+    /tool definition/
+  );
+});
+
+test("Adapter rejects unregistered tool names in model plans only through later engine authorization", async () => {
+  const result = await requestAgentPlan({
+    runModel: async () => ({
+      response: JSON.stringify({
+        type: "tool_plan",
+        steps: [
+          {
+            tool: "unknown_tool",
+            input: {}
+          }
+        ]
+      })
+    }),
+    model: MODEL,
+    messages,
+    tools
+  });
+
+  assert.equal(result.type, "tool_plan");
+  assert.equal(result.steps[0].tool, "unknown_tool");
+});
+
+test("Adapter enforces the maximum planning step count", async () => {
+  await assert.rejects(
+    requestAgentPlan({
+      runModel: async () => ({}),
+      model: MODEL,
+      messages,
+      maxSteps: 11
+    }),
+    /execution limit/
+  );
+});
+
+test("Adapter rejects oversized model token limits", async () => {
+  await assert.rejects(
+    requestAgentPlan({
+      runModel: async () => ({}),
+      model: MODEL,
+      messages,
+      maxTokens: 5000
+    }),
+    /token limit/
+  );
+});
+
+test("Adapter propagates model failures without executing tools", async () => {
+  await assert.rejects(
+    requestAgentPlan({
+      runModel: async () => {
+        throw new Error("Model unavailable.");
+      },
+      model: MODEL,
+      messages,
+      tools
+    }),
+    /Model unavailable/
+  );
+});
