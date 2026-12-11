@@ -460,6 +460,49 @@ test("Orchestrator preserves source IDs across research rounds", async () => {
   assert.deepEqual(result.citations, ["S1", "S2"]);
 });
 
+test("Orchestrator accepts provider-neutral web search evidence", async () => {
+  const agent = createAgentOrchestrator({
+    runModel: createModel([
+      {
+        type: "tool_plan",
+        steps: [{ tool: "web_search", input: { query: "energy" } }]
+      },
+      {
+        type: "final",
+        answer: "Web research found relevant information [S1]."
+      }
+    ]),
+    model: "test-model",
+    tools: {
+      web_search: async () => ({
+        success: true,
+        provider: "web_search",
+        source: "web_search",
+        results: [{
+          title: "Energy",
+          snippet: "Energy is a physical property.",
+          url: "https://example.org/energy",
+          provider: "web_search"
+        }]
+      })
+    },
+    toolDescriptions: {
+      web_search: "Searches the web for reference information."
+    },
+    authorize: async () => true
+  });
+
+  const result = await agent.run({ messages: userMessages });
+
+  assert.equal(result.success, true);
+  assert.equal(result.sources.length, 1);
+  assert.equal(result.sources[0].id, "S1");
+  assert.equal(result.sources[0].provider, "web_search");
+  assert.equal(result.sources[0].title, "Energy");
+  assert.deepEqual(result.citations, ["S1"]);
+  assert.equal(result.results[0].output.results[0].sourceId, "S1");
+});
+
 test("Orchestrator does not treat ordinary tool output as research evidence", async () => {
   const agent = createAgentOrchestrator({
     runModel: createModel([

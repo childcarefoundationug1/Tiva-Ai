@@ -1,6 +1,7 @@
 import { createWorkersAiRunner } from "./agent/workers-ai-runner.mjs";
 import { createAgentOrchestrator } from "./agent/orchestrator.mjs";
 import { createWikimediaResearchTool } from "./agent/web-research.mjs";
+import { createTavilyResearchTool } from "./agent/web-search.mjs";
 
 const VERSION = "2.0.1";
 const MODEL = "@cf/zai-org/glm-4.7-flash";
@@ -513,18 +514,34 @@ async function agent(request, env) {
 
     const wikipediaSearch = createWikimediaResearchTool();
 
+    const tools = {
+      wikipedia_search: wikipediaSearch
+    };
+
+    const toolDescriptions = {
+      wikipedia_search:
+        "Search Wikipedia for factual background research. Returns up to five article titles, summaries and source links."
+    };
+
+    if (
+      typeof env.TAVILY_API_KEY === "string" &&
+      env.TAVILY_API_KEY.trim().length > 0
+    ) {
+      tools.web_search = createTavilyResearchTool({
+        apiKey: env.TAVILY_API_KEY
+      });
+
+      toolDescriptions.web_search =
+        "Search the general web for factual research. Returns up to five titles, summaries and source links.";
+    }
+
     const orchestrator = createAgentOrchestrator({
       runModel,
       model: MODEL,
-      tools: {
-        wikipedia_search: wikipediaSearch
-      },
-      toolDescriptions: {
-        wikipedia_search:
-          "Search Wikipedia for factual background research. Returns up to five article titles, summaries and source links."
-      },
+      tools,
+      toolDescriptions,
       authorize: async ({ tool, context }) =>
-        tool === "wikipedia_search" &&
+        Object.prototype.hasOwnProperty.call(tools, tool) &&
         context.userId === auth.firebaseUid &&
         typeof context.requestId === "string" &&
         context.requestId.length > 0,

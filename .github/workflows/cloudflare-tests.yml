@@ -47,8 +47,10 @@ jobs:
           node --check cloudflare/agent/orchestrator.mjs
           node --check cloudflare/agent/workers-ai-runner.mjs
           node --check cloudflare/agent/web-research.mjs
+          node --check cloudflare/agent/web-search.mjs
           node --check cloudflare/agent/research-evidence.mjs
           node --check cloudflare/tests/agent.web-research.test.mjs
+          node --check cloudflare/tests/agent.web-search.test.mjs
           node --check cloudflare/tests/agent.research-evidence.test.mjs
           node --check cloudflare/tests/agent.workers-ai-runner.test.mjs
           node --check cloudflare/tests/agent.pipeline.test.mjs
@@ -71,6 +73,7 @@ jobs:
             cloudflare/tests/agent.research-evidence.test.mjs \
             cloudflare/tests/agent.workers-ai-runner.test.mjs \
             cloudflare/tests/agent.web-research.test.mjs \
+            cloudflare/tests/agent.web-search.test.mjs \
             cloudflare/tests/agent.pipeline.test.mjs \
             cloudflare/tests/worker.integration.test.mjs \
             cloudflare/tests/subscription.sqlite.test.mjs

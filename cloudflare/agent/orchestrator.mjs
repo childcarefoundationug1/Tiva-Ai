@@ -221,10 +221,14 @@ export function createAgentOrchestrator({
       totalExecutions += execution.stepsExecuted;
 
       for (const result of execution.results) {
+        const hasResearchProvider =
+          result.output?.provider !== undefined ||
+          result.output?.source === "Wikipedia";
+
         if (
           result.success === true &&
           result.output?.success === true &&
-          result.output?.source === "Wikipedia"
+          hasResearchProvider
         ) {
           try {
             const prepared = prepareResearchEvidence(

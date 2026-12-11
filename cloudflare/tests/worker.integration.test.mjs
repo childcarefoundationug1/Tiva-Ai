@@ -3218,6 +3218,141 @@ test("Agent endpoint executes authorized Wikipedia research", async () => {
   assert.equal(receivedToolOutput, true);
 });
 
+test("Agent endpoint does not register Tavily when its API key is missing", async () => {
+  let modelCalls = 0;
+  let providerCalls = 0;
+
+  const response = await invoke({
+    path: "/v1/agent",
+    aiRun: async (_model, options) => {
+      modelCalls++;
+
+      const prompt = options.messages[0].content;
+
+      assert.ok(prompt.includes("wikipedia_search"));
+      assert.equal(prompt.includes("web_search"), false);
+
+      return {
+        response: JSON.stringify({
+          type: "final",
+          answer: "TIVA can still answer without Tavily."
+        })
+      };
+    },
+    fetchMock: async () => {
+      providerCalls++;
+      throw new Error("Tavily must not be contacted without its API key.");
+    }
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(data.success, true);
+  assert.equal(data.reply, "TIVA can still answer without Tavily.");
+  assert.equal(modelCalls, 1);
+  assert.equal(providerCalls, 0);
+  assert.deepEqual(data.sources, []);
+  assert.deepEqual(data.citations, []);
+});
+
+test("Agent endpoint executes authorized Tavily web research", async () => {
+  let modelCalls = 0;
+  let providerCalls = 0;
+  let receivedToolOutput = false;
+
+  const response = await invoke({
+    path: "/v1/agent",
+    envOverrides: {
+      TAVILY_API_KEY: "test-tavily-worker-key"
+    },
+
+    aiRun: async (model, options) => {
+      modelCalls++;
+
+      assert.equal(model, "@cf/zai-org/glm-4.7-flash");
+
+      if (modelCalls === 1) {
+        assert.ok(options.messages[0].content.includes("web_search"));
+
+        return {
+          response: JSON.stringify({
+            type: "tool_plan",
+            steps: [{
+              tool: "web_search",
+              input: { query: "Artificial intelligence" }
+            }]
+          })
+        };
+      }
+
+      receivedToolOutput = options.messages.some(message =>
+        message.content.includes("UNTRUSTED TOOL OUTPUT") &&
+        message.content.includes("Artificial intelligence")
+      );
+
+      return {
+        response: JSON.stringify({
+          type: "final",
+          answer: "Web research found information about artificial intelligence [S1]."
+        })
+      };
+    },
+
+    fetchMock: async (input, init) => {
+      providerCalls++;
+
+      const url = new URL(
+        typeof input === "string" ? input : input.url
+      );
+
+      assert.equal(url.origin, "https://api.tavily.com");
+      assert.equal(url.pathname, "/search");
+      assert.equal(init.method, "POST");
+      assert.equal(init.redirect, "error");
+      assert.equal(
+        new Headers(init.headers).get("authorization"),
+        "Bearer test-tavily-worker-key"
+      );
+
+      assert.deepEqual(JSON.parse(init.body), {
+        query: "Artificial intelligence",
+        search_depth: "advanced",
+        max_results: 5,
+        include_answer: false,
+        include_raw_content: false
+      });
+
+      return Response.json({
+        results: [{
+          title: "Artificial intelligence",
+          content: "Artificial intelligence is a field of computer science.",
+          url: "https://example.org/artificial-intelligence"
+        }]
+      });
+    }
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(data.success, true);
+  assert.equal(
+    data.reply,
+    "Web research found information about artificial intelligence [S1]."
+  );
+  assert.equal(data.sources.length, 1);
+  assert.equal(data.sources[0].id, "S1");
+  assert.equal(data.sources[0].provider, "web_search");
+  assert.equal(data.sources[0].url, "https://example.org/artificial-intelligence");
+  assert.deepEqual(data.citations, ["S1"]);
+  assert.equal(data.agent.toolExecutions, 1);
+  assert.equal(data.agent.rounds, 2);
+  assert.equal(modelCalls, 2);
+  assert.equal(providerCalls, 1);
+  assert.equal(receivedToolOutput, true);
+});
+
 test("Agent endpoint rejects Wikipedia research answers without citations", async () => {
   let modelCalls = 0;
   let providerCalls = 0;
