@@ -70,7 +70,7 @@ test("Complete pipeline produces a direct final answer", async () => {
   assert.equal(binding.calls.length, 1);
   assert.equal(binding.calls[0].model, TEST_MODEL);
   assert.equal(binding.calls[0].options.stream, false);
-  assert.equal(binding.calls[0].options.max_tokens, 1200);
+  assert.equal(binding.calls[0].options.max_completion_tokens, 4096);
 
   assert.match(
     binding.calls[0].options.messages[0].content,

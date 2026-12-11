@@ -12,7 +12,7 @@ const options = {
     { role: "system", content: "Plan safely." },
     { role: "user", content: "Calculate 10 + 20." }
   ],
-  max_tokens: 1200,
+  max_completion_tokens: 4096,
   stream: false
 };
 
@@ -119,7 +119,7 @@ test("Workers AI runner rejects excessive token limits", async () => {
   await assert.rejects(
     runner(MODEL, {
       ...options,
-      max_tokens: 5000
+      max_completion_tokens: 5000
     }),
     /planning request/
   );

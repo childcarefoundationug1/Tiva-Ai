@@ -76,7 +76,7 @@ async function invoke({
   token = makeToken(),
   body = makeBody(),
   keys = [signingKey],
-  aiRun = async () => ({ response: "Hello! I am TIVA." }),
+  aiRun = async () => ({ response: JSON.stringify({ type: "final", answer: "Hello! I am TIVA." }) }),
   limiter = async () => ({ success: true }),
   rawBody,
   includeAI = true,
@@ -218,19 +218,18 @@ test("AI service failure returns a safe generic error", async () => {
   }
 });
 
-test("Streaming chat returns text and completion events", async () => {
-  const encoder = new TextEncoder();
+test("Streaming chat returns agent answer and completion events", async () => {
+  const aiRun = async (model, options) => {
+    assert.equal(options.stream, false);
+    assert.equal(options.max_completion_tokens, 4096);
 
-  const aiRun = async () =>
-    new ReadableStream({
-      start(controller) {
-        controller.enqueue(
-          encoder.encode('data: {"response":"Hello from stream"}\n\n')
-        );
-        controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-        controller.close();
-      }
-    });
+    return {
+      response: JSON.stringify({
+        type: "final",
+        answer: "Hello from the TIVA agent."
+      })
+    };
+  };
 
   const response = await invoke({
     path: "/v1/chat/stream",
@@ -241,17 +240,13 @@ test("Streaming chat returns text and completion events", async () => {
 
   assert.equal(response.status, 200);
 
-  const dataLines = output
+  const events = output
     .split("\n\n")
-    .flatMap((event) => event.split("\n"))
-    .filter((line) => line.startsWith("data:"));
-
-  const events = dataLines.map(
-    (line) => JSON.parse(line.slice(5).trim())
-  );
+    .filter(Boolean)
+    .map(event => JSON.parse(event.replace(/^data:\s*/, "")));
 
   assert.deepEqual(events, [
-    { text: "Hello from stream" },
+    { text: "Hello from the TIVA agent." },
     { done: true }
   ]);
 });
@@ -534,101 +529,83 @@ test("Invalid AI streaming response returns HTTP 502", async () => {
   }
 });
 
-test("Stream read failure emits error without successful completion", async () => {
-  const encoder = new TextEncoder();
+test("Agent inference failure returns a safe streaming request error", async () => {
+  const originalError = console.error;
+  console.error = () => {};
 
-  const aiRun = async () => {
-    let sent = false;
-
-    return new ReadableStream({
-      pull(controller) {
-        if (!sent) {
-          sent = true;
-          controller.enqueue(
-            encoder.encode('data: {"response":"Partial response"}\n\n')
-          );
-          return;
-        }
-
-        controller.error(new Error("PRIVATE_STREAM_FAILURE"));
+  try {
+    const response = await invoke({
+      path: "/v1/chat/stream",
+      aiRun: async () => {
+        throw new Error("PRIVATE_INFERENCE_FAILURE");
       }
     });
-  };
+
+    assert.equal(response.status, 502);
+
+    const data = await response.json();
+
+    assert.equal(
+      data.error,
+      "The AI service could not complete this request. Please try again."
+    );
+    assert.doesNotMatch(JSON.stringify(data), /PRIVATE_INFERENCE_FAILURE/);
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test("Agent streaming buffers the completed answer before emitting SSE", async () => {
+  let inferenceCalls = 0;
 
   const response = await invoke({
     path: "/v1/chat/stream",
-    aiRun
+    aiRun: async () => {
+      inferenceCalls += 1;
+      return {
+        response: JSON.stringify({
+          type: "final",
+          answer: "The complete answer is ready."
+        })
+      };
+    }
   });
+
+  assert.equal(response.status, 200);
+  assert.equal(inferenceCalls, 1);
 
   const output = await response.text();
 
-  assert.equal(response.status, 200);
-  assert.match(output, /Partial response/);
-  assert.match(output, /"error":"AI streaming failed\."/);
-  assert.doesNotMatch(output, /"done":true/);
-  assert.doesNotMatch(output, /PRIVATE_STREAM_FAILURE/);
-});
-
-test("Client cancellation cancels the upstream AI stream", async () => {
-  const encoder = new TextEncoder();
-  let upstreamCancelled = false;
-
-  const aiRun = async () =>
-    new ReadableStream({
-      start(controller) {
-        controller.enqueue(
-          encoder.encode('data: {"response":"First response"}\n\n')
-        );
-      },
-      cancel() {
-        upstreamCancelled = true;
-      }
-    });
-
-  const response = await invoke({
-    path: "/v1/chat/stream",
-    aiRun
-  });
-
-  assert.equal(response.status, 200);
-
-  const reader = response.body.getReader();
-  const first = await reader.read();
-
-  assert.equal(first.done, false);
-  assert.match(
-    new TextDecoder().decode(first.value),
-    /First response/
-  );
-
-  await reader.cancel("Client disconnected");
-
-  assert.equal(upstreamCancelled, true);
-});
-
-test("Streaming handles SSE data split across chunks", async () => {
-  const encoder = new TextEncoder();
-
-  const aiRun = async () =>
-    new ReadableStream({
-      start(controller) {
-        controller.enqueue(encoder.encode('data: {"res'));
-        controller.enqueue(encoder.encode('ponse":"Split '));
-        controller.enqueue(encoder.encode('message"}\n\n'));
-        controller.close();
-      }
-    });
-
-  const response = await invoke({
-    path: "/v1/chat/stream",
-    aiRun
-  });
-
-  const output = await response.text();
-
-  assert.equal(response.status, 200);
-  assert.match(output, /Split message/);
+  assert.match(output, /The complete answer is ready\./);
   assert.match(output, /"done":true/);
+});
+
+test("Streaming safely encodes quotes and newlines in agent answers", async () => {
+  const answer = 'TIVA says: "Step one".\nStep two is complete.';
+
+  const response = await invoke({
+    path: "/v1/chat/stream",
+    aiRun: async () => ({
+      response: JSON.stringify({
+        type: "final",
+        answer
+      })
+    })
+  });
+
+  assert.equal(response.status, 200);
+
+  const output = await response.text();
+
+  const events = output
+    .split("\n\n")
+    .filter(Boolean)
+    .map(event => JSON.parse(event.replace(/^data:\s*/, "")));
+
+  assert.deepEqual(events, [
+    { text: answer },
+    { done: true }
+  ]);
 });
 
 test("JWT null header is rejected", async () => {

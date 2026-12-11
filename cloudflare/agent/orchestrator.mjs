@@ -60,7 +60,7 @@ export function createAgentOrchestrator({
   maxRounds = DEFAULT_MAX_ROUNDS,
   maxToolExecutions = DEFAULT_MAX_TOOL_EXECUTIONS,
   maxStepsPerPlan = 5,
-  maxTokens = 1200
+  maxTokens = 4096
 } = {}) {
   if (typeof runModel !== "function") {
     throw new Error("A valid model runner is required.");

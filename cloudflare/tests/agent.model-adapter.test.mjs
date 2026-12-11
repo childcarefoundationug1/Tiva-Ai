@@ -307,3 +307,97 @@ test("Adapter does not add research-specific instructions to ordinary agents", a
   assert.doesNotMatch(systemPrompt, /RESEARCH EVIDENCE POLICY/);
   assert.doesNotMatch(systemPrompt, /exact supplied identifier/);
 });
+
+test("Adapter retries malformed planner output exactly once", async () => {
+  let calls = 0;
+  let retryMessages;
+
+  const result = await requestAgentPlan({
+    runModel: async (_model, options) => {
+      calls += 1;
+
+      if (calls === 1) {
+        return { response: "This is not valid JSON." };
+      }
+
+      retryMessages = options.messages;
+
+      return {
+        response: JSON.stringify({
+          type: "final",
+          answer: "Recovered successfully."
+        })
+      };
+    },
+    model: MODEL,
+    messages,
+    maxTokens: 4096
+  });
+
+  assert.equal(calls, 2);
+  assert.equal(result.answer, "Recovered successfully.");
+  assert.equal(retryMessages.at(-1).role, "user");
+  assert.match(retryMessages.at(-1).content, /valid JSON object/);
+});
+
+test("Adapter does not retry provider or network failures", async () => {
+  let calls = 0;
+
+  await assert.rejects(
+    requestAgentPlan({
+      runModel: async () => {
+        calls += 1;
+        throw new Error("Provider unavailable.");
+      },
+      model: MODEL,
+      messages
+    }),
+    /Provider unavailable/
+  );
+
+  assert.equal(calls, 1);
+});
+
+test("Adapter rejects malformed output after its single retry", async () => {
+  let calls = 0;
+
+  await assert.rejects(
+    requestAgentPlan({
+      runModel: async () => {
+        calls += 1;
+        return { response: "Still not valid JSON." };
+      },
+      model: MODEL,
+      messages
+    }),
+    /valid JSON/
+  );
+
+  assert.equal(calls, 2);
+});
+
+test("Adapter instructs the planner to use the calculator", async () => {
+  let systemPrompt;
+
+  await requestAgentPlan({
+    runModel: async (_model, options) => {
+      systemPrompt = options.messages[0].content;
+
+      return {
+        response: JSON.stringify({
+          type: "final",
+          answer: "Calculation completed."
+        })
+      };
+    },
+    model: MODEL,
+    messages,
+    tools: [{
+      name: "calculator",
+      description: "Perform arithmetic calculations."
+    }]
+  });
+
+  assert.match(systemPrompt, /CALCULATION TOOL/);
+  assert.match(systemPrompt, /non-trivial numerical arithmetic/);
+});

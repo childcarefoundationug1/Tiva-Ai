@@ -3,7 +3,7 @@ import { parsePlannerResponse } from "./planner.mjs";
 const DEFAULT_MAX_STEPS = 5;
 const MAX_TOOLS = 30;
 const MAX_MESSAGES = 100;
-const MAX_TOKENS = 1200;
+const MAX_TOKENS = 4096;
 
 function isPlainObject(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -92,6 +92,22 @@ function createSystemPrompt(tools, maxSteps) {
     "Never invent tool names.",
     "Never request arbitrary code execution.",
     "Respect the user's request and do not invent facts.",
+    "PROBLEM-SOLVING QUALITY:",
+    "For mathematics, science, logic and technical problems, identify the requested result and relevant assumptions.",
+    "Work through multi-step problems carefully and verify arithmetic, formulas, units, signs and edge cases before finalizing.",
+    "For programming problems, examine constraints, correctness and likely failure cases.",
+    "Give a clear explanation of the key steps and the final result.",
+    "Do not reveal private chain-of-thought or internal deliberation.",
+    "If information is missing or uncertain, state the limitation instead of inventing details.",
+    ...(tools.some(tool => tool.name === "calculator")
+      ? [
+          "CALCULATION TOOL:",
+          "Use the registered calculator for non-trivial numerical arithmetic instead of estimating results.",
+          "Check the expression and units before requesting a calculation.",
+          "Use the returned numerical result accurately and explain the mathematical method in your final answer.",
+          ""
+        ]
+      : []),
     ...(tools.some(tool =>
       tool.name === "wikipedia_search" || tool.name === "web_search"
     )
@@ -187,13 +203,48 @@ export async function requestAgentPlan({
     }))
   ];
 
-  const result = await runModel(model, {
-    messages: requestMessages,
-    max_tokens: maxTokens,
+  const options = {
+    max_completion_tokens: maxTokens,
     stream: false
+  };
+
+  // Provider/network failures propagate immediately. Only malformed model
+  // output receives one controlled formatting retry.
+  const firstResult = await runModel(model, {
+    ...options,
+    messages: requestMessages
   });
 
-  const raw = extractModelText(result);
+  try {
+    return parsePlannerResponse(
+      extractModelText(firstResult),
+      maxSteps
+    );
+  } catch (firstFormatError) {
+    const retryMessages = [
+      ...requestMessages,
+      {
+        role: "user",
+        content: [
+          "Your previous response did not satisfy the required planner format.",
+          "Correct the response and return exactly one valid JSON object.",
+          'Use {"type":"final","answer":"..."} for a direct answer, or ',
+          '{"type":"tool_plan","steps":[{"tool":"registered_name","input":{}}]} for a tool plan.',
+          "Follow the registered tool definitions and all existing instructions.",
+          "Do not include Markdown fences or additional text."
+        ].join("\n")
+      }
+    ];
 
-  return parsePlannerResponse(raw, maxSteps);
+    const retryResult = await runModel(model, {
+      ...options,
+      messages: retryMessages
+    });
+
+    // Strict validation remains in force on the retry.
+    return parsePlannerResponse(
+      extractModelText(retryResult),
+      maxSteps
+    );
+  }
 }

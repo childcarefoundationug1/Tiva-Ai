@@ -31,16 +31,16 @@ export function createWorkersAiRunner(aiBinding) {
       options.messages.length === 0 ||
       options.messages.length > 100 ||
       options.stream !== false ||
-      !Number.isInteger(options.max_tokens) ||
-      options.max_tokens < 1 ||
-      options.max_tokens > 4096
+      !Number.isInteger(options.max_completion_tokens) ||
+      options.max_completion_tokens < 1 ||
+      options.max_completion_tokens > 4096
     ) {
       throw new Error("Invalid Workers AI planning request.");
     }
 
     return aiBinding.run(model, {
       messages: options.messages,
-      max_tokens: options.max_tokens,
+      max_completion_tokens: options.max_completion_tokens,
       stream: false
     });
   };
