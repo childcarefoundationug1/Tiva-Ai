@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import {
   generateKeyPairSync,
   createSign
 } from "node:crypto";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
-const source = fs.readFileSync("cloudflare/worker.js", "utf8");
 
 const { publicKey, privateKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048
@@ -80,7 +80,8 @@ async function invoke({
   limiter = async () => ({ success: true }),
   rawBody,
   includeAI = true,
-  includeLimiter = true
+  includeLimiter = true,
+  envOverrides = {}
 } = {}) {
   const originalFetch = globalThis.fetch;
 
@@ -92,9 +93,8 @@ async function invoke({
 
   try {
     const moduleUrl =
-      "data:text/javascript;base64," +
-      Buffer.from(source).toString("base64") +
-      `#${Math.random()}`;
+      pathToFileURL(resolve("cloudflare/worker.js")).href +
+      `?test=${Math.random()}`;
 
     const { default: worker } = await import(moduleUrl);
 
@@ -116,7 +116,8 @@ async function invoke({
       ...(includeAI ? { AI: { run: aiRun } } : {}),
       ...(includeLimiter
         ? { TIVA_USER_LIMITER: { limit: limiter } }
-        : {})
+        : {}),
+      ...envOverrides
     };
 
     return await worker.fetch(request, env);
@@ -702,4 +703,173 @@ test("JWT primitive payload is rejected", async () => {
   });
 
   assert.equal(response.status, 401);
+});
+
+
+const TEST_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXioAAAAASUVORK5CYII=";
+
+function makeVisionBody(overrides = {}) {
+  return {
+    prompt: "Please describe this image.",
+    mimeType: "image/png",
+    imageBase64: TEST_PNG_BASE64,
+    mode: "companion",
+    ...overrides
+  };
+}
+
+test("Vision endpoint analyses a valid authenticated PNG", async () => {
+  let receivedModel;
+  let receivedInput;
+
+  const response = await invoke({
+    path: "/v1/vision",
+    body: makeVisionBody(),
+    aiRun: async (model, input) => {
+      receivedModel = model;
+      receivedInput = input;
+      return { response: "The image contains a small graphic." };
+    }
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(data.success, true);
+  assert.equal(data.reply, "The image contains a small graphic.");
+  assert.equal(
+    receivedModel,
+    "@cf/meta/llama-4-scout-17b-16e-instruct"
+  );
+  assert.equal(receivedInput.messages[1].role, "user");
+  assert.equal(Array.isArray(receivedInput.messages[1].content), true);
+  assert.equal(
+    receivedInput.messages[1].content[1].image_url.url.startsWith(
+      "data:image/png;base64,"
+    ),
+    true
+  );
+});
+
+test("Vision endpoint rejects missing Firebase authentication", async () => {
+  const response = await invoke({
+    path: "/v1/vision",
+    token: null,
+    body: makeVisionBody()
+  });
+
+  assert.equal(response.status, 401);
+});
+
+test("Vision endpoint enforces the user rate limit", async () => {
+  const response = await invoke({
+    path: "/v1/vision",
+    body: makeVisionBody(),
+    limiter: async () => ({ success: false })
+  });
+
+  assert.equal(response.status, 429);
+});
+
+test("Vision endpoint fails closed without the AI binding", async () => {
+  const response = await invoke({
+    path: "/v1/vision",
+    body: makeVisionBody(),
+    includeAI: false
+  });
+
+  assert.equal(response.status, 503);
+});
+
+test("Vision endpoint rejects unsupported image types", async () => {
+  const response = await invoke({
+    path: "/v1/vision",
+    body: makeVisionBody({ mimeType: "image/gif" })
+  });
+
+  assert.equal(response.status, 400);
+});
+
+test("Vision endpoint rejects invalid Base64", async () => {
+  const response = await invoke({
+    path: "/v1/vision",
+    body: makeVisionBody({ imageBase64: "not-valid-base64!" })
+  });
+
+  assert.equal(response.status, 400);
+});
+
+test("Vision endpoint rejects an image with a mismatched signature", async () => {
+  const response = await invoke({
+    path: "/v1/vision",
+    body: makeVisionBody({
+      imageBase64: Buffer.from("not a PNG").toString("base64")
+    })
+  });
+
+  assert.equal(response.status, 400);
+});
+
+test("Vision endpoint rejects an empty question", async () => {
+  const response = await invoke({
+    path: "/v1/vision",
+    body: makeVisionBody({ prompt: "   " })
+  });
+
+  assert.equal(response.status, 400);
+});
+
+test("Vision endpoint hides model failures behind a safe error", async () => {
+  const response = await invoke({
+    path: "/v1/vision",
+    body: makeVisionBody(),
+    aiRun: async () => {
+      throw new Error("private provider failure");
+    }
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 502);
+  assert.equal(data.success, false);
+  assert.match(data.error, /could not analyse this image/i);
+  assert.doesNotMatch(data.error, /private provider failure/i);
+});
+
+
+test("Vision endpoint accepts an image at the 5 MiB limit", async () => {
+  const image = Buffer.alloc(5 * 1024 * 1024);
+  image.set([0xff, 0xd8, 0xff]);
+
+  const response = await invoke({
+    path: "/v1/vision",
+    body: makeVisionBody({
+      mimeType: "image/jpeg",
+      imageBase64: image.toString("base64")
+    }),
+    aiRun: async () => ({ response: "The image was accepted." })
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 200, `Vision response: ${JSON.stringify(data)}`);
+  assert.equal(data.success, true);
+  assert.equal(data.image.bytes, 5 * 1024 * 1024);
+});
+
+test("Vision endpoint rejects an image larger than 5 MiB", async () => {
+  const oversizedBase64 = "A".repeat(
+    4 * Math.ceil((5 * 1024 * 1024) / 3) + 4
+  );
+
+  const response = await invoke({
+    path: "/v1/vision",
+    body: makeVisionBody({
+      mimeType: "image/jpeg",
+      imageBase64: oversizedBase64
+    })
+  });
+
+  assert.equal(response.status, 400);
 });

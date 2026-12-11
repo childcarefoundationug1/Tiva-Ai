@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 
@@ -21,6 +24,7 @@ class AiService {
     if (base.isEmpty) {
       throw AiServiceException(
         'TIVA Cloud API address has not been configured.',
+        showOriginalMessage: true,
       );
     }
 
@@ -31,6 +35,7 @@ class AiService {
         uri.host.isEmpty) {
       throw AiServiceException(
         'TIVA Cloud API must use a valid HTTPS address.',
+        showOriginalMessage: true,
       );
     }
 
@@ -43,6 +48,7 @@ class AiService {
     if (user == null) {
       throw AiServiceException(
         'Please sign in to your TIVA AI account first.',
+        showOriginalMessage: true,
       );
     }
 
@@ -51,6 +57,7 @@ class AiService {
     if (token == null || token.isEmpty) {
       throw AiServiceException(
         'Could not obtain your Firebase authentication token.',
+        showOriginalMessage: true,
       );
     }
 
@@ -78,6 +85,86 @@ class AiService {
     return fallback;
   }
 
+  Future<String> analyzeImage({
+    required Uint8List imageBytes,
+    required String mimeType,
+    required String prompt,
+    String mode = 'companion',
+  }) async {
+    if (imageBytes.isEmpty || imageBytes.length > 5 * 1024 * 1024) {
+      throw AiServiceException(
+        'Images must be no larger than 5 MB.',
+        showOriginalMessage: true,
+      );
+    }
+
+    if (!const {
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+    }.contains(mimeType)) {
+      throw AiServiceException(
+        'TIVA currently supports JPEG, PNG and WebP images.',
+        showOriginalMessage: true,
+      );
+    }
+
+    final uri = _endpoint('/v1/vision');
+    final headers = await _authenticatedHeaders();
+
+    late final http.Response response;
+
+    try {
+      response = await _client
+          .post(
+            uri,
+            headers: headers,
+            body: jsonEncode({
+              'prompt': prompt,
+              'mimeType': mimeType,
+              'imageBase64': base64Encode(imageBytes),
+              'mode': mode,
+            }),
+          )
+          .timeout(const Duration(seconds: 100));
+    } on SocketException {
+      throw AiServiceException('', isOffline: true);
+    } on http.ClientException {
+      throw AiServiceException('', isOffline: true);
+    } on TimeoutException {
+      throw AiServiceException('');
+    }
+
+    if (response.statusCode != 200) {
+      throw AiServiceException(
+        _readErrorMessage(
+          response.body,
+          'Image analysis failed with HTTP ${response.statusCode}.',
+        ),
+      );
+    }
+
+    final decoded = jsonDecode(response.body);
+
+    if (decoded is! Map ||
+        decoded['success'] != true ||
+        decoded['reply'] is! String) {
+      throw AiServiceException(
+        'TIVA returned an invalid image-analysis response.',
+      );
+    }
+
+    final reply = (decoded['reply'] as String).trim();
+
+    if (reply.isEmpty) {
+      throw AiServiceException(
+        'TIVA could not produce an image-analysis response.',
+      );
+    }
+
+    return reply;
+  }
+
   Future<String> sendMessage(
     List<Map<String, String>> messages, {
     List<String> memories = const [],
@@ -86,17 +173,26 @@ class AiService {
     final uri = _endpoint('/v1/chat');
     final headers = await _authenticatedHeaders();
 
-    final response = await _client
-        .post(
-          uri,
-          headers: headers,
-          body: jsonEncode({
-            'messages': messages,
-            'memories': memories.take(30).toList(),
-            'mode': mode,
-          }),
-        )
-        .timeout(const Duration(seconds: 100));
+    late final http.Response response;
+    try {
+      response = await _client
+          .post(
+            uri,
+            headers: headers,
+            body: jsonEncode({
+              'messages': messages,
+              'memories': memories.take(30).toList(),
+              'mode': mode,
+            }),
+          )
+          .timeout(const Duration(seconds: 100));
+    } on SocketException {
+      throw AiServiceException('', isOffline: true);
+    } on http.ClientException {
+      throw AiServiceException('', isOffline: true);
+    } on TimeoutException {
+      throw AiServiceException('');
+    }
 
     if (response.statusCode != 200) {
       final message = _readErrorMessage(
@@ -122,11 +218,13 @@ class AiService {
     List<Map<String, String>> messages, {
     List<String> memories = const [],
     String mode = 'companion',
+    Future<void>? abortTrigger,
   }) async* {
     final headers = await _authenticatedHeaders();
-    final request = http.Request(
+    final request = http.AbortableRequest(
       'POST',
       _endpoint('/v1/chat/stream'),
+      abortTrigger: abortTrigger,
     )
       ..headers.addAll(headers)
       ..headers['Accept'] = 'text/event-stream'
@@ -136,12 +234,32 @@ class AiService {
         'mode': mode,
       });
 
-    final response = await _client
-        .send(request)
-        .timeout(const Duration(seconds: 100));
+    late final http.StreamedResponse response;
+    try {
+      response = await _client
+          .send(request)
+          .timeout(const Duration(seconds: 100));
+    } on SocketException {
+      throw AiServiceException('', isOffline: true);
+    } on http.ClientException {
+      throw AiServiceException('', isOffline: true);
+    } on TimeoutException {
+      throw AiServiceException('');
+    }
 
     if (response.statusCode != 200) {
-      final body = await response.stream.bytesToString();
+      late final String body;
+      try {
+        body = await response.stream
+            .bytesToString()
+            .timeout(const Duration(seconds: 100));
+      } on SocketException {
+        throw AiServiceException('', isOffline: true);
+      } on http.ClientException {
+        throw AiServiceException('', isOffline: true);
+      } on TimeoutException {
+        throw AiServiceException('');
+      }
       final message = _readErrorMessage(
         body,
         'AI streaming service returned HTTP ${response.statusCode}.',
@@ -150,28 +268,47 @@ class AiService {
       throw AiServiceException(message);
     }
 
-    await for (final line in response.stream
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .timeout(const Duration(seconds: 100))) {
-      if (!line.startsWith('data:')) continue;
+    var completed = false;
 
-      final payload = line.substring(5).trim();
-      if (payload.isEmpty) continue;
+    try {
+        await for (final line in response.stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .timeout(const Duration(seconds: 100))) {
+          if (!line.startsWith('data:')) continue;
 
-      final event = jsonDecode(payload);
+          final payload = line.substring(5).trim();
+          if (payload.isEmpty) continue;
 
-      if (event is! Map) continue;
+          final event = jsonDecode(payload);
 
-      if (event['error'] is String) {
-        throw AiServiceException(event['error'] as String);
-      }
+          if (event is! Map) continue;
 
-      if (event['text'] is String) {
-        yield event['text'] as String;
-      }
+          if (event['error'] is String) {
+            throw AiServiceException(event['error'] as String);
+          }
 
-      if (event['done'] == true) return;
+          if (event['text'] is String) {
+            yield event['text'] as String;
+          }
+
+          if (event['done'] == true) {
+            completed = true;
+            break;
+          }
+        }
+    } on SocketException {
+      throw AiServiceException('', isOffline: true);
+    } on http.ClientException {
+      throw AiServiceException('', isOffline: true);
+    } on TimeoutException {
+      throw AiServiceException('');
+    }
+
+    if (!completed) {
+      throw AiServiceException(
+        'The connection ended before TIVA completed its response. Please try again.',
+      );
     }
   }
 
@@ -179,9 +316,15 @@ class AiService {
 }
 
 class AiServiceException implements Exception {
-  AiServiceException(this.message);
+  AiServiceException(
+    this.message, {
+    this.isOffline = false,
+    this.showOriginalMessage = false,
+  });
 
   final String message;
+  final bool isOffline;
+  final bool showOriginalMessage;
 
   @override
   String toString() => message;
