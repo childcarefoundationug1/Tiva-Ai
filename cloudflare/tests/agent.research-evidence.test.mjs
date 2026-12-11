@@ -393,3 +393,231 @@ test("Still rejects an uncited sentence after an abbreviation", () => {
   assert.equal(result.valid, false);
   assert.match(result.error, /every substantive research sentence/i);
 });
+
+test("Accepts provider-neutral web search evidence", () => {
+  const result = prepareResearchEvidence({
+    success: true,
+    provider: "web_search",
+    results: [{
+      title: "Example research",
+      snippet: "Supporting information from a web source.",
+      url: "https://research.example.org/article"
+    }]
+  });
+
+  assert.equal(result.sources[0].id, "S1");
+  assert.equal(result.sources[0].provider, "web_search");
+  assert.equal(result.output.results[0].sourceId, "S1");
+});
+
+test("Accepts all supported provider identifiers", () => {
+  const providers = [
+    "wikipedia",
+    "web_search",
+    "news",
+    "academic",
+    "wikidata"
+  ];
+
+  for (const provider of providers) {
+    const url = provider === "wikipedia"
+      ? "https://en.wikipedia.org/?curid=123"
+      : `https://${provider}.example.org/article`;
+
+    const result = prepareResearchEvidence({
+      success: true,
+      provider,
+      results: [{
+        title: `${provider} result`,
+        snippet: "Supporting research information.",
+        url
+      }]
+    });
+
+    if (provider === "wikipedia") {
+      assert.equal(result.sources[0].provider, undefined);
+    } else {
+      assert.equal(result.sources[0].provider, provider);
+    }
+  }
+});
+
+test("Preserves publication and retrieval metadata", () => {
+  const result = prepareResearchEvidence({
+    success: true,
+    provider: "academic",
+    results: [{
+      title: "Research paper",
+      snippet: "Study findings.",
+      url: "https://journals.example.org/paper",
+      publishedAt: "2025-01-15T00:00:00.000Z",
+      retrievedAt: "2026-12-11T09:00:00.000Z"
+    }]
+  });
+
+  assert.equal(
+    result.sources[0].publishedAt,
+    "2025-01-15T00:00:00.000Z"
+  );
+
+  assert.equal(
+    result.sources[0].retrievedAt,
+    "2026-12-11T09:00:00.000Z"
+  );
+});
+
+test("Rejects unsupported provider identifiers", () => {
+  assert.throws(
+    () => prepareResearchEvidence({
+      success: true,
+      provider: "unknown_provider",
+      results: []
+    }),
+    /Invalid research evidence/
+  );
+});
+
+test("Rejects unsafe generic source URLs", () => {
+  const unsafeUrls = [
+    "http://research.example.org/article",
+    "https://localhost/article",
+    "https://server.local/article",
+    "https://192.168.1.10/article",
+    "https://10.0.0.1/article",
+    "https://127.0.0.1/article",
+    "https://169.254.1.1/article",
+    "https://user:pass@research.example.org/article",
+    "https://research.example.org:8443/article"
+  ];
+
+  for (const url of unsafeUrls) {
+    assert.throws(
+      () => prepareResearchEvidence({
+        success: true,
+        provider: "web_search",
+        results: [{
+          title: "Unsafe source",
+          snippet: "Some information.",
+          url
+        }]
+      }),
+      /Invalid research source/
+    );
+  }
+});
+
+test("Deduplicates the same canonical URL across providers", () => {
+  const first = prepareResearchEvidence({
+    success: true,
+    provider: "web_search",
+    results: [{
+      title: "Original source",
+      snippet: "Original evidence.",
+      url: "https://research.example.org/article#section"
+    }]
+  });
+
+  const second = prepareResearchEvidence({
+    success: true,
+    provider: "news",
+    results: [{
+      title: "Duplicate source",
+      snippet: "Repeated evidence.",
+      url: "https://research.example.org/article"
+    }]
+  }, first.sources);
+
+  assert.equal(second.sources.length, 1);
+  assert.equal(second.sources[0].id, "S1");
+  assert.equal(second.sources[0].provider, "web_search");
+  assert.equal(second.output.results[0].sourceId, "S1");
+});
+
+test("Preserves citation verification across multiple providers", () => {
+  const sources = [
+    {
+      id: "S1",
+      provider: "web_search",
+      title: "Web source",
+      url: "https://research.example.org/article"
+    },
+    {
+      id: "S2",
+      provider: "academic",
+      title: "Academic paper",
+      url: "https://journals.example.org/paper"
+    }
+  ];
+
+  const result = verifyResearchCitations(
+    "The web source supports this finding [S1]. The academic paper supports the second finding [S2].",
+    sources
+  );
+
+  assert.equal(result.valid, true);
+  assert.deepEqual(result.citations, ["S1", "S2"]);
+});
+
+test("Rejects invalid publication timestamps", () => {
+  assert.throws(
+    () => prepareResearchEvidence({
+      success: true,
+      provider: "news",
+      results: [{
+        title: "News report",
+        snippet: "Report information.",
+        url: "https://news.example.org/report",
+        publishedAt: "not-a-date"
+      }]
+    }),
+    /Invalid research source/
+  );
+});
+
+test("Rejects a result declaring a different provider", () => {
+  assert.throws(
+    () => prepareResearchEvidence({
+      success: true,
+      provider: "web_search",
+      results: [{
+        provider: "academic",
+        title: "Mislabelled research",
+        snippet: "Supporting information.",
+        url: "https://research.example.org/article"
+      }]
+    }),
+    /Invalid research source record/
+  );
+});
+
+test("Rejects a result source label that conflicts with its provider", () => {
+  assert.throws(
+    () => prepareResearchEvidence({
+      success: true,
+      provider: "web_search",
+      results: [{
+        source: "news",
+        title: "Mislabelled research",
+        snippet: "Supporting information.",
+        url: "https://research.example.org/article"
+      }]
+    }),
+    /Invalid research source record/
+  );
+});
+
+test("Accepts matching result provider declarations", () => {
+  const result = prepareResearchEvidence({
+    success: true,
+    provider: "academic",
+    results: [{
+      provider: "academic",
+      source: "academic",
+      title: "Academic research",
+      snippet: "Supporting information.",
+      url: "https://journals.example.org/paper"
+    }]
+  });
+
+  assert.equal(result.sources[0].provider, "academic");
+});
