@@ -175,6 +175,80 @@ export function prepareResearchEvidence(output, existingSources = []) {
   };
 }
 
+function splitResearchSentences(answer) {
+  const segments = [];
+  let start = 0;
+
+  for (let index = 0; index < answer.length; index += 1) {
+    const character = answer[index];
+
+    if (!".!?".includes(character)) {
+      continue;
+    }
+
+    let boundary = index + 1;
+
+    while (boundary < answer.length && /["')\]]/.test(answer[boundary])) {
+      boundary += 1;
+    }
+
+    if (
+      boundary < answer.length &&
+      !/\s/.test(answer[boundary])
+    ) {
+      continue;
+    }
+
+    if (character === ".") {
+      const prefix = answer.slice(start, index + 1);
+
+      if (
+        /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e))\.$/i.test(prefix.trim()) ||
+        /\b[A-Z]\.$/.test(prefix.trim()) ||
+        (/\d$/.test(answer[index - 1] || "") &&
+         /^\d/.test(answer[boundary] || ""))
+      ) {
+        continue;
+      }
+    }
+
+    segments.push(answer.slice(start, boundary));
+    start = boundary;
+
+    while (start < answer.length && /\s/.test(answer[start])) {
+      start += 1;
+    }
+
+    index = start - 1;
+  }
+
+  if (start < answer.length) {
+    segments.push(answer.slice(start));
+  }
+
+  return segments.flatMap(segment => segment.split(/\r?\n+/));
+}
+
+function isSubstantiveResearchSegment(segment) {
+  const text = segment
+    .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+)/, "")
+    .replace(/\[(?:S[^\]]*)\]/gi, "")
+    .replace(/[*_`>#~|]/g, "")
+    .trim();
+
+  return /[\p{L}\p{N}]/u.test(text);
+}
+
+function hasCitationAtEnd(segment) {
+  const text = segment
+    .trim()
+    .replace(/(?:\*\*|__|[*_`])+$/, "")
+    .replace(/[.!?]+["')]*$/, "")
+    .trimEnd();
+
+  return /(?:\s*\[S[1-9]\d*\])+$/.test(text);
+}
+
 export function verifyResearchCitations(answer, sources = []) {
   if (
     typeof answer !== "string" ||
@@ -195,11 +269,17 @@ export function verifyResearchCitations(answer, sources = []) {
   }
 
   const knownIds = new Set(sources.map(source => source.id));
-
   const matches = answer.match(/\[[^\]]*\]/g) || [];
   const citations = [];
 
   for (const match of matches) {
+    if (/^\[S/i.test(match) && !/^\[S[1-9]\d*\]$/.test(match)) {
+      return {
+        valid: false,
+        error: "Research answer contains a malformed source citation."
+      };
+    }
+
     if (!/^\[S[1-9]\d*\]$/.test(match)) {
       continue;
     }
@@ -221,6 +301,25 @@ export function verifyResearchCitations(answer, sources = []) {
       valid: false,
       error: "Research answer is missing source citations."
     };
+  }
+
+  const segments = splitResearchSentences(answer)
+    .filter(isSubstantiveResearchSegment);
+
+  if (segments.length === 0) {
+    return {
+      valid: false,
+      error: "Research answer is missing substantive cited content."
+    };
+  }
+
+  for (const segment of segments) {
+    if (!hasCitationAtEnd(segment)) {
+      return {
+        valid: false,
+        error: "Every substantive research sentence must end with a source citation."
+      };
+    }
   }
 
   return {

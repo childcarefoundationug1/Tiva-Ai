@@ -195,7 +195,7 @@ test("Rejects malformed citation-like references", () => {
   );
 
   assert.equal(result.valid, false);
-  assert.match(result.error, /missing source citations/);
+  assert.match(result.error, /malformed source citation/);
 });
 
 test("Rejects invalid answer inputs", () => {
@@ -297,4 +297,99 @@ test("Citation verification enforces the source limit", () => {
     () => verifyResearchCitations("Finding [S1].", sources),
     /Invalid research source collection/
   );
+});
+
+test("Rejects an uncited sentence after a cited sentence", () => {
+  const result = verifyResearchCitations(
+    "The first finding is supported by [S1]. A second factual claim has no citation.",
+    [{ id: "S1", title: "Article", url: "https://en.wikipedia.org/?curid=123" }]
+  );
+
+  assert.equal(result.valid, false);
+  assert.match(result.error, /every substantive research sentence/i);
+});
+
+test("Rejects a citation placed before the end of its sentence", () => {
+  const result = verifyResearchCitations(
+    "The finding [S1] is important.",
+    [{ id: "S1", title: "Article", url: "https://en.wikipedia.org/?curid=123" }]
+  );
+
+  assert.equal(result.valid, false);
+  assert.match(result.error, /every substantive research sentence/i);
+});
+
+test("Accepts separately cited research sentences", () => {
+  const result = verifyResearchCitations(
+    "The first finding is supported by [S1].\nThe second finding is supported by [S2].",
+    [
+      { id: "S1", title: "Article 1", url: "https://en.wikipedia.org/?curid=123" },
+      { id: "S2", title: "Article 2", url: "https://en.wikipedia.org/?curid=456" }
+    ]
+  );
+
+  assert.equal(result.valid, true);
+  assert.deepEqual(result.citations, ["S1", "S2"]);
+});
+
+test("Rejects malformed source citation references", () => {
+  for (const reference of ["[S0]", "[S01]", "[S1, S2]", "[Sabc]"]) {
+    const result = verifyResearchCitations(
+      `This finding cites ${reference}.`,
+      [{ id: "S1", title: "Article", url: "https://en.wikipedia.org/?curid=123" }]
+    );
+
+    assert.equal(result.valid, false, reference);
+    assert.match(result.error, /malformed source citation/i);
+  }
+});
+
+test("Rejects an uncited factual line in a research answer", () => {
+  const result = verifyResearchCitations(
+    "The first finding is supported by [S1].\n- Another factual finding without a citation.",
+    [{ id: "S1", title: "Article", url: "https://en.wikipedia.org/?curid=123" }]
+  );
+
+  assert.equal(result.valid, false);
+  assert.match(result.error, /every substantive research sentence/i);
+});
+
+test("Rejects an answer with a citation only at the very end", () => {
+  const result = verifyResearchCitations(
+    "The first finding is factual. The second finding is also factual. [S1]",
+    [{ id: "S1", title: "Article", url: "https://en.wikipedia.org/?curid=123" }]
+  );
+
+  assert.equal(result.valid, false);
+  assert.match(result.error, /every substantive research sentence/i);
+});
+
+test("Accepts abbreviations and decimal numbers in cited sentences", () => {
+  const result = verifyResearchCitations(
+    "Dr. Smith reported a measurement of 3.14 units [S1].",
+    [{ id: "S1", title: "Article", url: "https://en.wikipedia.org/?curid=123" }]
+  );
+
+  assert.equal(result.valid, true);
+  assert.deepEqual(result.citations, ["S1"]);
+});
+
+test("Accepts cited Markdown bold and bullet sentences", () => {
+  const result = verifyResearchCitations(
+    "**The first finding is supported by [S1].**\n- The second finding is supported by [S1].",
+    [{ id: "S1", title: "Article", url: "https://en.wikipedia.org/?curid=123" }]
+  );
+
+  assert.equal(result.valid, true);
+  assert.deepEqual(result.citations, ["S1"]);
+});
+
+test("Still rejects an uncited sentence after an abbreviation", () => {
+  const result = verifyResearchCitations(
+    "Dr. Smith published the first finding [S1]. A second finding is unsupported.",
+    [{ id: "S1", title: "Article", url: "https://en.wikipedia.org/?curid=123" }]
+  );
+
+  assert.equal(result.valid, false);
+  assert.match(result.error, /every substantive research sentence/i);
 });
