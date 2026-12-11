@@ -1,0 +1,129 @@
+name: TIVA Production D1 Migration
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: "Confirm applying the SQL migration to production"
+        required: true
+        type: choice
+        options:
+          - "no"
+          - "yes"
+        default: "no"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tiva-production-d1-migration
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    name: Apply and verify production migration
+    if: ${{ inputs.confirm_production == 'yes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
+
+      - name: Checkout approved migration source
+        uses: actions/checkout@v4
+        with:
+          ref: 199228c5111f24936d216ba40b4c9a79438ba42e
+          path: migration-source
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install SQLite CLI if needed
+        run: |
+          if ! command -v sqlite3 >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
+          sqlite3 --version
+
+      - name: Configure temporary Wrangler D1 binding
+        env:
+          D1_DATABASE_ID: 6d9d4741-94b6-4fbf-81fe-29c5959559e9
+        run: |
+          cat > "$RUNNER_TEMP/wrangler.jsonc" <<EOF
+          {
+            "name": "tiva-ai-d1-migration",
+            "compatibility_date": "2026-12-11",
+            "d1_databases": [
+              {
+                "binding": "DB",
+                "database_name": "tiva-production-db",
+                "database_id": "$D1_DATABASE_ID"
+              }
+            ]
+          }
+          EOF
+
+      - name: Apply production SQL migration
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -s migration-source/cloudflare/migrations/0001_tiva_subscriptions.sql
+
+          npx --yes wrangler@4 d1 execute DB \
+            --remote \
+            --file=migration-source/cloudflare/migrations/0001_tiva_subscriptions.sql \
+            --yes \
+            --config="$RUNNER_TEMP/wrangler.jsonc"
+
+      - name: Verify all three production tables
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx --yes wrangler@4 d1 execute DB \
+            --remote \
+            --command="SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('tiva_subscriptions', 'tiva_subscription_payments', 'tiva_payment_webhook_events') ORDER BY name;" \
+            --json \
+            --config="$RUNNER_TEMP/wrangler.jsonc" \
+            > "$RUNNER_TEMP/d1-verification.json"
+
+          node --input-type=module <<'NODE'
+          import { readFileSync } from "node:fs";
+
+          const output = JSON.parse(
+            readFileSync(
+              process.env.RUNNER_TEMP + "/d1-verification.json",
+              "utf8"
+            )
+          );
+
+          const results = Array.isArray(output)
+            ? output.flatMap(item => item.results ?? [])
+            : output.results ?? [];
+
+          const actual = new Set(results.map(row => row.name));
+
+          const expected = [
+            "tiva_subscriptions",
+            "tiva_subscription_payments",
+            "tiva_payment_webhook_events"
+          ];
+
+          for (const table of expected) {
+            if (!actual.has(table)) {
+              throw new Error(`Missing production table: ${table}`);
+            }
+            console.log(`VERIFIED: ${table}`);
+          }
+
+          if (actual.size !== expected.length) {
+            throw new Error("Unexpected table verification result.");
+          }
+
+          console.log("SUCCESS: All three production tables exist.");
+          NODE
