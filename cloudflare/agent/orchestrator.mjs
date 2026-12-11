@@ -1,5 +1,9 @@
 import { createAgentEngine } from "./engine.mjs";
 import { requestAgentPlan } from "./model-adapter.mjs";
+import {
+  prepareResearchEvidence,
+  verifyResearchCitations
+} from "./research-evidence.mjs";
 
 const DEFAULT_MAX_ROUNDS = 5;
 const DEFAULT_MAX_TOOL_EXECUTIONS = 10;
@@ -158,6 +162,7 @@ export function createAgentOrchestrator({
 
     let totalExecutions = 0;
     const executionHistory = [];
+    let researchSources = [];
 
     for (let round = 1; round <= maxRounds; round++) {
       const plan = await requestAgentPlan({
@@ -171,12 +176,30 @@ export function createAgentOrchestrator({
       });
 
       if (plan.type === "final") {
+        const citationCheck = verifyResearchCitations(
+          plan.answer,
+          researchSources
+        );
+
+        if (!citationCheck.valid) {
+          return {
+            success: false,
+            error: citationCheck.error,
+            rounds: round,
+            toolExecutions: totalExecutions,
+            results: executionHistory,
+            sources: researchSources
+          };
+        }
+
         return {
           success: true,
           answer: plan.answer,
           rounds: round,
           toolExecutions: totalExecutions,
-          results: executionHistory
+          results: executionHistory,
+          sources: researchSources,
+          citations: citationCheck.citations
         };
       }
 
@@ -196,6 +219,28 @@ export function createAgentOrchestrator({
       const execution = await engine.execute(plan, context);
 
       totalExecutions += execution.stepsExecuted;
+
+      for (const result of execution.results) {
+        if (
+          result.success === true &&
+          result.output?.success === true &&
+          result.output?.source === "Wikipedia"
+        ) {
+          try {
+            const prepared = prepareResearchEvidence(
+              result.output,
+              researchSources
+            );
+
+            result.output = prepared.output;
+            researchSources = prepared.sources;
+          } catch {
+            result.success = false;
+            result.output = undefined;
+            result.error = "Research evidence validation failed.";
+          }
+        }
+      }
 
       executionHistory.push(...execution.results);
 

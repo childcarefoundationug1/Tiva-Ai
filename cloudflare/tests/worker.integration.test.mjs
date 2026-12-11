@@ -2971,6 +2971,8 @@ test("Agent endpoint returns a valid authenticated response", async () => {
   assert.equal(response.status, 200);
   assert.equal(data.success, true);
   assert.equal(data.reply, "Hello! I am TIVA's agent.");
+  assert.deepEqual(data.sources, []);
+  assert.deepEqual(data.citations, []);
   assert.equal(data.mode, "companion");
   assert.equal(data.agent.rounds, 1);
   assert.equal(data.agent.toolExecutions, 0);
@@ -3170,7 +3172,7 @@ test("Agent endpoint executes authorized Wikipedia research", async () => {
       return {
         response: JSON.stringify({
           type: "final",
-          answer: "I found Wikipedia research about artificial intelligence."
+          answer: "I found Wikipedia research about artificial intelligence [S1]."
         })
       };
     },
@@ -3202,11 +3204,74 @@ test("Agent endpoint executes authorized Wikipedia research", async () => {
 
   assert.equal(response.status, 200);
   assert.equal(data.success, true);
+  assert.equal(data.reply, "I found Wikipedia research about artificial intelligence [S1].");
+  assert.deepEqual(data.sources, [{
+    id: "S1",
+    title: "Artificial intelligence",
+    url: "https://en.wikipedia.org/?curid=123"
+  }]);
+  assert.deepEqual(data.citations, ["S1"]);
   assert.equal(data.agent.toolExecutions, 1);
   assert.equal(data.agent.rounds, 2);
   assert.equal(modelCalls, 2);
   assert.equal(providerCalls, 1);
   assert.equal(receivedToolOutput, true);
+});
+
+test("Agent endpoint rejects Wikipedia research answers without citations", async () => {
+  let modelCalls = 0;
+  let providerCalls = 0;
+
+  const response = await invoke({
+    path: "/v1/agent",
+    aiRun: async () => {
+      modelCalls++;
+
+      if (modelCalls === 1) {
+        return {
+          response: JSON.stringify({
+            type: "tool_plan",
+            steps: [{
+              tool: "wikipedia_search",
+              input: { query: "Artificial intelligence" }
+            }]
+          })
+        };
+      }
+
+      return {
+        response: JSON.stringify({
+          type: "final",
+          answer: "Uncited research answer that must not reach the client."
+        })
+      };
+    },
+
+    fetchMock: async () => {
+      providerCalls++;
+
+      return Response.json({
+        query: {
+          search: [{
+            pageid: 123,
+            title: "Artificial intelligence",
+            snippet: "Artificial intelligence is a field of computer science."
+          }]
+        }
+      });
+    }
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 502);
+  assert.equal(data.success, false);
+  assert.equal(data.error, "Research answer is missing source citations.");
+  assert.equal(data.reply, undefined);
+  assert.equal(data.sources, undefined);
+  assert.equal(data.citations, undefined);
+  assert.equal(modelCalls, 2);
+  assert.equal(providerCalls, 1);
 });
 
 test("Agent endpoint safely handles Wikipedia provider failures", async () => {

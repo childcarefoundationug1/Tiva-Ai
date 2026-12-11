@@ -555,6 +555,8 @@ async function agent(request, env) {
     return jsonResponse({
       success: true,
       reply: result.answer,
+      sources: result.sources,
+      citations: result.citations,
       model: MODEL,
       mode: input.mode,
       agent: {

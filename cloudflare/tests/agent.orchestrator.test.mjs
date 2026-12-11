@@ -300,3 +300,194 @@ test("Orchestrator rejects invalid request context", async () => {
     /Invalid agent request/
   );
 });
+
+test("Orchestrator returns structured sources and accepts valid citations", async () => {
+  const agent = createAgentOrchestrator({
+    runModel: createModel([
+      {
+        type: "tool_plan",
+        steps: [{ tool: "wikipedia_search", input: { query: "energy" } }]
+      },
+      {
+        type: "final",
+        answer: "The research found relevant information [S1]."
+      }
+    ]),
+    model: "test-model",
+    tools: {
+      wikipedia_search: async () => ({
+        success: true,
+        source: "Wikipedia",
+        results: [{
+          title: "Energy",
+          snippet: "Energy is a physical property.",
+          url: "https://en.wikipedia.org/?curid=123"
+        }]
+      })
+    },
+    toolDescriptions: {
+      wikipedia_search: "Searches Wikipedia for reference information."
+    },
+    authorize: async () => true
+  });
+
+  const result = await agent.run({ messages: userMessages });
+
+  assert.equal(result.success, true);
+  assert.equal(result.sources.length, 1);
+  assert.equal(result.sources[0].id, "S1");
+  assert.equal(result.sources[0].title, "Energy");
+  assert.deepEqual(result.citations, ["S1"]);
+  assert.equal(result.results[0].output.results[0].sourceId, "S1");
+});
+
+test("Orchestrator rejects a research answer without citations", async () => {
+  const agent = createAgentOrchestrator({
+    runModel: createModel([
+      {
+        type: "tool_plan",
+        steps: [{ tool: "wikipedia_search", input: { query: "energy" } }]
+      },
+      {
+        type: "final",
+        answer: "Energy is a physical property."
+      }
+    ]),
+    model: "test-model",
+    tools: {
+      wikipedia_search: async () => ({
+        success: true,
+        source: "Wikipedia",
+        results: [{
+          title: "Energy",
+          snippet: "Energy is a physical property.",
+          url: "https://en.wikipedia.org/?curid=123"
+        }]
+      })
+    },
+    toolDescriptions: {
+      wikipedia_search: "Searches Wikipedia."
+    },
+    authorize: async () => true
+  });
+
+  const result = await agent.run({ messages: userMessages });
+
+  assert.equal(result.success, false);
+  assert.match(result.error, /missing source citations/);
+  assert.equal(result.sources.length, 1);
+});
+
+test("Orchestrator rejects citations to unknown research sources", async () => {
+  const agent = createAgentOrchestrator({
+    runModel: createModel([
+      {
+        type: "tool_plan",
+        steps: [{ tool: "wikipedia_search", input: { query: "energy" } }]
+      },
+      {
+        type: "final",
+        answer: "This claim cites an unavailable source [S2]."
+      }
+    ]),
+    model: "test-model",
+    tools: {
+      wikipedia_search: async () => ({
+        success: true,
+        source: "Wikipedia",
+        results: [{
+          title: "Energy",
+          snippet: "Energy is a physical property.",
+          url: "https://en.wikipedia.org/?curid=123"
+        }]
+      })
+    },
+    toolDescriptions: {
+      wikipedia_search: "Searches Wikipedia."
+    },
+    authorize: async () => true
+  });
+
+  const result = await agent.run({ messages: userMessages });
+
+  assert.equal(result.success, false);
+  assert.match(result.error, /unsupported source citation/);
+});
+
+test("Orchestrator preserves source IDs across research rounds", async () => {
+  const agent = createAgentOrchestrator({
+    runModel: createModel([
+      {
+        type: "tool_plan",
+        steps: [{ tool: "wikipedia_search", input: { query: "first" } }]
+      },
+      {
+        type: "tool_plan",
+        steps: [{ tool: "wikipedia_search", input: { query: "second" } }]
+      },
+      {
+        type: "final",
+        answer: "Both sources are relevant [S1] [S2]."
+      }
+    ]),
+    model: "test-model",
+    tools: {
+      wikipedia_search: async input => ({
+        success: true,
+        source: "Wikipedia",
+        results: [{
+          title: `Article ${input.query}`,
+          snippet: `Information about ${input.query}.`,
+          url: input.query === "first"
+            ? "https://en.wikipedia.org/?curid=123"
+            : "https://en.wikipedia.org/?curid=456"
+        }]
+      })
+    },
+    toolDescriptions: {
+      wikipedia_search: "Searches Wikipedia."
+    },
+    authorize: async () => true
+  });
+
+  const result = await agent.run({ messages: userMessages });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(
+    result.sources.map(source => source.id),
+    ["S1", "S2"]
+  );
+  assert.deepEqual(result.citations, ["S1", "S2"]);
+});
+
+test("Orchestrator does not treat ordinary tool output as research evidence", async () => {
+  const agent = createAgentOrchestrator({
+    runModel: createModel([
+      {
+        type: "tool_plan",
+        steps: [{ tool: "lookup", input: {} }]
+      },
+      {
+        type: "final",
+        answer: "The lookup completed successfully."
+      }
+    ]),
+    model: "test-model",
+    tools: {
+      lookup: async () => ({
+        success: true,
+        value: "ordinary tool result"
+      })
+    },
+    toolDescriptions: {
+      lookup: "Returns ordinary information."
+    },
+    authorize: async () => true
+  });
+
+  const result = await agent.run({ messages: userMessages });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(result.sources, []);
+  assert.deepEqual(result.citations, []);
+});
