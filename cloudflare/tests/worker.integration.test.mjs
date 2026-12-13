@@ -81,15 +81,16 @@ async function invoke({
   rawBody,
   includeAI = true,
   includeLimiter = true,
-  envOverrides = {}
+  envOverrides = {},
+  fetchImpl
 } = {}) {
   const originalFetch = globalThis.fetch;
 
-  globalThis.fetch = async () =>
+  globalThis.fetch = fetchImpl ?? (async () =>
     Response.json(
       { keys },
       { headers: { "Cache-Control": "max-age=60" } }
-    );
+    ));
 
   try {
     const moduleUrl =
@@ -950,4 +951,169 @@ test("Vision endpoint rejects an image larger than 5 MiB", async () => {
   });
 
   assert.equal(response.status, 400);
+});
+
+test("TTS endpoint rejects missing Firebase authentication", async () => {
+  const response = await invoke({
+    path: "/v1/tts",
+    token: null,
+    body: { text: "Hello TIVA" }
+  });
+
+  assert.equal(response.status, 401);
+});
+
+test("TTS endpoint enforces the existing user rate limiter", async () => {
+  const response = await invoke({
+    path: "/v1/tts",
+    body: { text: "Hello TIVA" },
+    limiter: async () => ({ success: false })
+  });
+
+  assert.equal(response.status, 429);
+});
+
+test("TTS endpoint rejects malformed JSON", async () => {
+  const response = await invoke({
+    path: "/v1/tts",
+    rawBody: "{invalid-json"
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(data.success, false);
+  assert.match(data.error, /valid JSON/i);
+});
+
+test("TTS endpoint rejects empty speech text", async () => {
+  const response = await invoke({
+    path: "/v1/tts",
+    body: { text: "   " }
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(data.success, false);
+  assert.match(data.error, /must not be empty/i);
+});
+
+test("TTS endpoint rejects speech exceeding 4000 characters", async () => {
+  const response = await invoke({
+    path: "/v1/tts",
+    body: { text: "A".repeat(4001) }
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 413);
+  assert.equal(data.success, false);
+  assert.match(data.error, /4000-character limit/i);
+});
+
+test("TTS endpoint hides Edge TTS provider failures", async () => {
+  const response = await invoke({
+    path: "/v1/tts",
+    body: { text: "Hello TIVA" }
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 502);
+  assert.equal(data.success, false);
+  assert.match(data.error, /Speech generation failed/i);
+  assert.doesNotMatch(data.error, /WebSocket handshake failed/i);
+});
+
+
+test("TTS endpoint returns Edge TTS MP3 audio using en-US-AriaNeural", async () => {
+  const expectedAudio = Uint8Array.from([
+    0x49, 0x44, 0x33, 0x04, 0x05, 0x06, 0x07, 0x08
+  ]);
+
+  const sentMessages = [];
+
+  class MockWebSocket extends EventTarget {
+    readyState = 1;
+    binaryType = "blob";
+
+    accept() {}
+
+    send(message) {
+      sentMessages.push(message);
+
+      if (sentMessages.length !== 2) return;
+
+      setTimeout(() => {
+        this.dispatchEvent(new MessageEvent("message", {
+          data: "Path:turn.start\r\n\r\n"
+        }));
+
+        const frameHeader = new TextEncoder().encode("Path:audio\r\n");
+        const frame = new Uint8Array(
+          2 + frameHeader.length + expectedAudio.length
+        );
+
+        new DataView(frame.buffer).setUint16(0, frameHeader.length, false);
+        frame.set(frameHeader, 2);
+        frame.set(expectedAudio, 2 + frameHeader.length);
+
+        this.dispatchEvent(new MessageEvent("message", {
+          data: frame.buffer
+        }));
+
+        this.dispatchEvent(new MessageEvent("message", {
+          data: "Path:turn.end\r\n\r\n"
+        }));
+      }, 0);
+    }
+
+    close() {
+      this.readyState = 3;
+    }
+  }
+
+  const socket = new MockWebSocket();
+
+  const fetchImpl = async (input) => {
+    const url = String(input);
+
+    if (url.includes("speech.platform.bing.com")) {
+      return { status: 101, webSocket: socket };
+    }
+
+    return Response.json(
+      { keys: [signingKey] },
+      { headers: { "Cache-Control": "max-age=60" } }
+    );
+  };
+
+  const response = await invoke({
+    path: "/v1/tts",
+    body: { text: "Hello TIVA" },
+    fetchImpl
+  });
+
+  assert.equal(response.status, 200);
+  assert.match(
+    response.headers.get("content-type") ?? "",
+    /audio\/mpeg/i
+  );
+  assert.equal(
+    response.headers.get("x-tiva-voice"),
+    "en-US-AriaNeural"
+  );
+  assert.equal(
+    response.headers.get("cache-control"),
+    "no-store"
+  );
+
+  const actualAudio = new Uint8Array(await response.arrayBuffer());
+
+  assert.deepEqual(actualAudio, expectedAudio);
+  assert.equal(sentMessages.length, 2);
+  assert.match(sentMessages[0], /speech\.config/i);
+  assert.match(sentMessages[1], /en-US-AriaNeural/);
+  assert.match(sentMessages[1], /Hello TIVA/);
 });

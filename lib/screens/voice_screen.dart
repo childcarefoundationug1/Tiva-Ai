@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../services/ai_service.dart';
 import '../services/local_store.dart';
 import '../services/voice_service.dart';
+import '../services/live_voice_service.dart';
 import '../services/tiva_transcript_normalizer.dart';
 import '../theme/tiva_theme.dart';
 import '../widgets/tiva_error_notice.dart';
@@ -28,6 +29,8 @@ class VoiceScreen extends StatefulWidget {
 
 class _VoiceScreenState extends State<VoiceScreen> with SingleTickerProviderStateMixin {
   final VoiceService voice = VoiceService();
+  final LiveVoiceService liveVoice = LiveVoiceService();
+  StreamSubscription<Map<String, dynamic>>? _liveVoiceEvents;
   final AiService ai = AiService();
   final LocalStore store = LocalStore();
   late final AnimationController _orbController;
@@ -66,6 +69,8 @@ final List<Map<String, String>> voiceMessages = [];
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) startLiveConversation();
     });
+    _liveVoiceEvents = liveVoice.events.listen(_handleLiveVoiceEvent);
+
     voiceMessages.addAll(
       widget.initialMessages.map(
         (message) => Map<String, String>.from(message),
@@ -103,6 +108,8 @@ final List<Map<String, String>> voiceMessages = [];
   @override
   void dispose() {
     _cancelLiveResponse();
+    _liveVoiceEvents?.cancel();
+    unawaited(liveVoice.dispose());
     _liveSilenceTimer?.cancel();
     _liveRestartTimer?.cancel();
     _liveListenGeneration++;
@@ -126,27 +133,103 @@ final List<Map<String, String>> voiceMessages = [];
     }
   }
 
+  void _handleLiveVoiceEvent(Map<String, dynamic> event) {
+    if (!mounted || !liveConversation) return;
+
+    final type = event['type'] as String?;
+
+    switch (type) {
+      case 'ready':
+        setState(() {
+          state = VoiceState.listening;
+          error = null;
+        });
+        break;
+
+      case 'transcript.final':
+        final text = event['text'];
+        if (text is String && text.trim().isNotEmpty) {
+          setState(() {
+            transcript = text.trim();
+            error = null;
+          });
+        }
+        break;
+
+      case 'response.started':
+        setState(() {
+          state = VoiceState.thinking;
+          reply = '';
+        });
+        break;
+
+      case 'audio.playing':
+        setState(() {
+          state = VoiceState.speaking;
+        });
+        break;
+
+      case 'response.completed':
+        setState(() {
+          state = VoiceState.listening;
+          soundLevel = 0;
+        });
+        break;
+
+      case 'response.cancelled':
+      case 'playback.interrupted':
+        setState(() {
+          state = VoiceState.listening;
+        });
+        break;
+
+      case 'error':
+        final message = event['message'];
+        setState(() {
+          error = message is String
+              ? message
+              : 'TIVA Live Voice encountered a connection error.';
+          state = VoiceState.idle;
+        });
+        break;
+
+      case 'disconnected':
+        if (liveConversation) {
+          setState(() {
+            state = VoiceState.idle;
+          });
+        }
+        break;
+    }
+  }
+
   Future<void> startLiveConversation() async {
     if (!mounted || busy || liveConversation) return;
 
     _liveSilenceTimer?.cancel();
     _liveRestartTimer?.cancel();
-    _liveCommitted = '';
-    _liveCurrent = '';
-    _liveRecoveryAttempts = 0;
-    _liveTurnSubmitted = false;
-    _liveResponseCancelled = false;
 
     setState(() {
       liveConversation = true;
       error = null;
       transcript = '';
       reply = '';
-      draftController.clear();
       soundLevel = 0;
+      state = VoiceState.thinking;
     });
 
-    await listenForLiveTurn();
+    try {
+      await liveVoice.connect();
+
+      if (!mounted || !liveConversation) return;
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        error = 'Could not connect to TIVA Live Voice: $e';
+        state = VoiceState.idle;
+      });
+    }
   }
 
   void _cancelLiveResponse() {
@@ -171,6 +254,7 @@ final List<Map<String, String>> voiceMessages = [];
     _liveSilenceTimer?.cancel();
     _liveRestartTimer?.cancel();
     _liveListenGeneration++;
+    await liveVoice.disconnect();
     await voice.stopListening();
     await voice.stopSpeaking();
 
@@ -436,30 +520,30 @@ final List<Map<String, String>> voiceMessages = [];
   }
 
   Future<void> toggleLiveMicrophone() async {
-    if (!liveConversation) return;
+    if (!liveConversation || !liveVoice.isConnected) return;
 
-    if (!_microphoneMuted) {
-      _microphoneMuted = true;
-      _liveListenGeneration++;
-      _liveSilenceTimer?.cancel();
-      _liveRestartTimer?.cancel();
-      await voice.stopListening();
+    final mute = !_microphoneMuted;
 
-      if (mounted) {
-        setState(() {
-          soundLevel = 0;
-          if (!busy) state = VoiceState.idle;
-        });
-      }
-    } else {
+    try {
+      await liveVoice.setMuted(mute);
+
+      if (!mounted) return;
+
       setState(() {
-        _microphoneMuted = false;
+        _microphoneMuted = mute;
+        soundLevel = 0;
         error = null;
+        if (mute && state == VoiceState.listening) {
+          state = VoiceState.idle;
+        } else if (!mute) {
+          state = VoiceState.listening;
+        }
       });
-
-      if (!busy) {
-        await listenForLiveTurn();
-      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        error = 'Could not change microphone state: $e';
+      });
     }
   }
 

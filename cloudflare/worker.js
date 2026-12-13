@@ -1,6 +1,7 @@
 import { executeTivaAgent } from "./agent/execute-tiva-agent.mjs";
 import { TivaVoiceSession } from "./voice/durable-session.mjs";
 import { generateVoiceTicket } from "./voice/ticket-store.mjs";
+import { synthesizeEdgeTts } from "./voice/edge-tts-client.mjs";
 
 async function connectVoiceSession(request, env, sessionId) {
   if (
@@ -981,6 +982,114 @@ async function chat(request, env, streaming) {
 
 
 
+
+async function synthesizeTtsResponse(request, env) {
+  const auth = await authenticateAndRateLimit(request, env);
+  if (auth.response) return auth.response;
+
+  const contentLength = Number(request.headers.get("Content-Length") || 0);
+  if (contentLength > 20000) {
+    return jsonResponse({
+      success: false,
+      error: "Speech text is too large."
+    }, 413);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({
+      success: false,
+      error: "A valid JSON request body is required."
+    }, 400);
+  }
+
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse({
+      success: false,
+      error: "A valid speech request is required."
+    }, 400);
+  }
+
+  if (typeof body.text !== "string" || !body.text.trim()) {
+    return jsonResponse({
+      success: false,
+      error: "Speech text must not be empty."
+    }, 400);
+  }
+
+  const text = body.text.trim();
+
+  if (text.length > 4000) {
+    return jsonResponse({
+      success: false,
+      error: "Speech text exceeds the 4000-character limit."
+    }, 413);
+  }
+
+  const chunks = [];
+  let totalBytes = 0;
+  const maxAudioBytes = 5 * 1024 * 1024;
+
+  try {
+    await synthesizeEdgeTts(text, {
+      signal: request.signal,
+      timeoutMs: 30000,
+      onAudio(chunk) {
+        if (!(chunk instanceof Uint8Array)) {
+          chunk = new Uint8Array(chunk);
+        }
+
+        totalBytes += chunk.byteLength;
+
+        if (totalBytes > maxAudioBytes) {
+          throw new Error("Generated speech exceeds the audio size limit.");
+        }
+
+        chunks.push(chunk);
+      }
+    });
+
+    if (totalBytes === 0) {
+      throw new Error("Edge TTS returned no audio.");
+    }
+
+    const audio = new Uint8Array(totalBytes);
+    let offset = 0;
+
+    for (const chunk of chunks) {
+      audio.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    return new Response(audio, {
+      status: 200,
+      headers: {
+        "Content-Type": "audio/mpeg",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-TIVA-Voice": "en-US-AriaNeural"
+      }
+    });
+  } catch (error) {
+    if (request.signal.aborted) {
+      return jsonResponse({
+        success: false,
+        error: "Speech generation was cancelled."
+      }, 499);
+    }
+
+    console.error("TIVA EDGE TTS ERROR:", error?.stack || error);
+
+    return jsonResponse({
+      success: false,
+      error: "Speech generation failed. Please try again."
+    }, 502);
+  }
+}
+
+
 async function createVoiceSession(request, env) {
   const auth = await authenticateAndRateLimit(request, env);
 
@@ -1113,6 +1222,7 @@ async function handleRequest(request, env) {
   if (url.pathname === "/v1/vision") return vision(request, env);
   if (url.pathname === "/v1/chat") return chat(request, env, false);
   if (url.pathname === "/v1/chat/stream") return chat(request, env, true);
+  if (url.pathname === "/v1/tts") return synthesizeTtsResponse(request, env);
   if (url.pathname === "/v1/voice/session") return createVoiceSession(request, env);
 
   return jsonResponse({
