@@ -77,6 +77,8 @@ class ChatScreenState extends State<ChatScreen> {
   String conversationTitle = 'New conversation';
   int? _editingMessageIndex;
   int? _selectedMessageIndex;
+  int? _speakingMessageIndex;
+  int _responseSpeechGeneration = 0;
 
   @override
   void initState() {
@@ -1068,12 +1070,28 @@ class ChatScreenState extends State<ChatScreen> {
     await _copyText(transcript, label: 'Conversation copied');
   }
 
-  Future<void> _speakText(String text) async {
+  Future<void> _toggleResponseSpeech(int index, String text) async {
+    if (_speakingMessageIndex == index) {
+      _responseSpeechGeneration++;
+      setState(() => _speakingMessageIndex = null);
+      await voice.stopSpeaking();
+      return;
+    }
+
+    final generation = ++_responseSpeechGeneration;
+    setState(() => _speakingMessageIndex = index);
+
     try {
       await voice.speak(text);
     } catch (e) {
-      if (mounted) {
+      if (mounted && _responseSpeechGeneration == generation) {
         setState(() => error = 'TIVA speech failed: $e');
+      }
+    } finally {
+      if (mounted &&
+          _responseSpeechGeneration == generation &&
+          _speakingMessageIndex == index) {
+        setState(() => _speakingMessageIndex = null);
       }
     }
   }
@@ -1459,7 +1477,9 @@ class ChatScreenState extends State<ChatScreen> {
                               : () => _copyText(message.content),
                           onSpeak: isUser
                               ? null
-                              : () => _speakText(message.content),
+                              : () => _toggleResponseSpeech(index, message.content),
+                          isSpeaking: !isUser &&
+                              _speakingMessageIndex == index,
                           onCopyCode: isUser
                               ? null
                               : (code) => _copyText(
@@ -1788,6 +1808,7 @@ class _Bubble extends StatelessWidget {
   final bool selectable;
   final VoidCallback? onCopy;
   final VoidCallback? onSpeak;
+  final bool isSpeaking;
   final ValueChanged<String>? onCopyCode;
 
   const _Bubble({
@@ -1798,6 +1819,7 @@ class _Bubble extends StatelessWidget {
     this.selectable = false,
     this.onCopy,
     this.onSpeak,
+    this.isSpeaking = false,
     this.onCopyCode,
   });
 
@@ -1917,7 +1939,7 @@ class _Bubble extends StatelessWidget {
                     ),
                   ),
                   IconButton(
-                    tooltip: 'Read response aloud',
+                    tooltip: isSpeaking ? 'Stop reading' : 'Read response aloud',
                     visualDensity: VisualDensity.compact,
                     constraints: const BoxConstraints(
                       minWidth: 36,
@@ -1925,10 +1947,10 @@ class _Bubble extends StatelessWidget {
                     ),
                     padding: EdgeInsets.zero,
                     onPressed: onSpeak,
-                    icon: const Icon(
-                      Icons.volume_up_rounded,
+                    icon: Icon(
+                      isSpeaking ? Icons.stop_rounded : Icons.volume_up_rounded,
                       size: 19,
-                      color: TivaColors.muted,
+                      color: isSpeaking ? TivaColors.cyan : TivaColors.muted,
                     ),
                   ),
                 ],
