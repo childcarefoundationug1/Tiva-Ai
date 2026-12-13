@@ -4,13 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       confirm_production_deploy:
-        description: "Authorize deployment to production Worker tiva-cloud-api"
+        description: "Authorize deployment to production Worker tiva-cloud-api (enter YES)"
         required: true
-        type: choice
-        options:
-          - NO
-          - YES
-        default: NO
+        type: string
+        default: 'NO'
 
 permissions:
   contents: read
