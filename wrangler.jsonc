@@ -1,0 +1,51 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "tiva-cloud-api",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-12-06",
+  "compatibility_flags": [],
+  "keep_vars": true,
+
+  "ai": {
+    "binding": "AI"
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tiva-production-db",
+      "database_id": "6d9d4741-94b6-4fbf-81fe-29c5959559e9"
+    }
+  ],
+
+  "ratelimits": [
+    {
+      "name": "TIVA_USER_LIMITER",
+      "namespace_id": "12062026",
+      "simple": {
+        "limit": 10,
+        "period": 60
+      }
+    }
+  ],
+
+  "vars": {
+    "FIREBASE_PROJECT_ID": "tiva-ai-a9bca"
+  },
+
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "TIVA_VOICE_SESSIONS",
+        "class_name": "TivaVoiceSession"
+      }
+    ]
+  },
+
+  "exports": {
+    "TivaVoiceSession": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  }
+}

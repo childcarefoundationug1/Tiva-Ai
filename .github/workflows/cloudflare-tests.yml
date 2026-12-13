@@ -5,10 +5,12 @@ on:
   push:
     paths:
       - 'cloudflare/**'
+      - 'wrangler.jsonc'
       - '.github/workflows/cloudflare-tests.yml'
   pull_request:
     paths:
       - 'cloudflare/**'
+      - 'wrangler.jsonc'
       - '.github/workflows/cloudflare-tests.yml'
 
 permissions:
@@ -28,10 +30,13 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Validate Wrangler configuration and Worker bundle (dry run)
+        run: npx --yes wrangler@4 deploy --dry-run --config wrangler.jsonc
+
       - name: Check JavaScript syntax
         run: |
           node --check cloudflare/worker.js
-          for file in cloudflare/agent/*.mjs cloudflare/tests/*.test.mjs; do
+          for file in cloudflare/agent/*.mjs cloudflare/voice/*.mjs cloudflare/tests/*.test.mjs cloudflare/voice/tests/*.test.mjs; do
             node --check "$file"
           done
 
@@ -39,4 +44,5 @@ jobs:
         run: |
           node --test \
             cloudflare/tests/worker.integration.test.mjs \
-            cloudflare/tests/agent.*.test.mjs
+            cloudflare/tests/agent.*.test.mjs \
+            cloudflare/voice/tests/*.test.mjs
