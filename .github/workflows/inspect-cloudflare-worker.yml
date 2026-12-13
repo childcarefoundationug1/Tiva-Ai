@@ -2,6 +2,11 @@ name: Inspect TIVA Production Worker
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - tiva-first-release-integration
+    paths:
+      - '.github/workflows/inspect-cloudflare-worker.yml'
 
 permissions:
   contents: read
