@@ -1,5 +1,6 @@
 import { createAgentEngine } from "./engine.mjs";
 import { requestAgentPlan } from "./model-adapter.mjs";
+import { streamFinalAnswer } from "./streaming-model-adapter.mjs";
 import {
   prepareResearchEvidence,
   verifyResearchCitations
@@ -53,6 +54,7 @@ function serializeToolResults(results) {
 
 export function createAgentOrchestrator({
   runModel,
+  streamModel,
   model,
   tools = {},
   toolDescriptions = {},
@@ -130,7 +132,8 @@ export function createAgentOrchestrator({
   async function run({
     messages,
     context = {},
-    systemPrompt = "You are TIVA, a helpful AI assistant."
+    systemPrompt = "You are TIVA, a helpful AI assistant.",
+    onText
   } = {}) {
     if (
       !Array.isArray(messages) ||
@@ -176,8 +179,32 @@ export function createAgentOrchestrator({
       });
 
       if (plan.type === "final") {
+        let answer = plan.answer;
+
+        if (typeof onText === "function") {
+          if (typeof streamModel !== "function") {
+            throw new Error("Final-answer streaming is unavailable.");
+          }
+
+          const researchMode = researchSources.length > 0;
+
+          answer = await streamFinalAnswer({
+            runModel: streamModel,
+            model,
+            messages: conversation,
+            systemPrompt,
+            maxTokens,
+            researchMode,
+            onText: chunk => {
+              if (!researchMode) {
+                onText(chunk);
+              }
+            }
+          });
+        }
+
         const citationCheck = verifyResearchCitations(
-          plan.answer,
+          answer,
           researchSources
         );
 
@@ -192,9 +219,18 @@ export function createAgentOrchestrator({
           };
         }
 
+        if (
+          typeof onText === "function" &&
+          researchSources.length > 0
+        ) {
+          for (let index = 0; index < answer.length; index += 120) {
+            onText(answer.slice(index, index + 120));
+          }
+        }
+
         return {
           success: true,
-          answer: plan.answer,
+          answer,
           rounds: round,
           toolExecutions: totalExecutions,
           results: executionHistory,

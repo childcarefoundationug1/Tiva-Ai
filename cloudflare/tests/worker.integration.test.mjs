@@ -218,15 +218,35 @@ test("AI service failure returns a safe generic error", async () => {
   }
 });
 
-test("Streaming chat returns agent answer and completion events", async () => {
+test("Streaming chat returns progressive agent answer and completion events", async () => {
+  const encoder = new TextEncoder();
+
   const aiRun = async (model, options) => {
-    assert.equal(options.stream, false);
     assert.equal(options.max_completion_tokens, 4096);
 
+    if (options.stream === false) {
+      return {
+        response: JSON.stringify({
+          type: "final",
+          answer: "Planner placeholder."
+        })
+      };
+    }
+
+    assert.equal(options.stream, true);
+
     return {
-      response: JSON.stringify({
-        type: "final",
-        answer: "Hello from the TIVA agent."
+      response: new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(
+            'data: {"choices":[{"delta":{"content":"Hello from "}}]}\n\n'
+          ));
+          controller.enqueue(encoder.encode(
+            'data: {"choices":[{"delta":{"content":"the TIVA agent."}}]}\n\n'
+          ));
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          controller.close();
+        }
       })
     };
   };
@@ -236,9 +256,9 @@ test("Streaming chat returns agent answer and completion events", async () => {
     aiRun
   });
 
-  const output = await response.text();
-
   assert.equal(response.status, 200);
+
+  const output = await response.text();
 
   const events = output
     .split("\n\n")
@@ -246,7 +266,8 @@ test("Streaming chat returns agent answer and completion events", async () => {
     .map(event => JSON.parse(event.replace(/^data:\s*/, "")));
 
   assert.deepEqual(events, [
-    { text: "Hello from the TIVA agent." },
+    { text: "Hello from " },
+    { text: "the TIVA agent." },
     { done: true }
   ]);
 });
@@ -555,42 +576,122 @@ test("Agent inference failure returns a safe streaming request error", async () 
   }
 });
 
-test("Agent streaming buffers the completed answer before emitting SSE", async () => {
+test("Agent streaming delivers the first token before model generation finishes", async () => {
+  const encoder = new TextEncoder();
   let inferenceCalls = 0;
+  let streamFinished = false;
+  let releaseSecondChunk;
+
+  const secondChunkGate = new Promise(resolve => {
+    releaseSecondChunk = resolve;
+  });
 
   const response = await invoke({
     path: "/v1/chat/stream",
-    aiRun: async () => {
+    aiRun: async (model, options) => {
       inferenceCalls += 1;
+
+      if (options.stream === false) {
+        return {
+          response: JSON.stringify({
+            type: "final",
+            answer: "Planner placeholder."
+          })
+        };
+      }
+
+      assert.equal(options.stream, true);
+
+      let step = 0;
+
       return {
-        response: JSON.stringify({
-          type: "final",
-          answer: "The complete answer is ready."
+        response: new ReadableStream({
+          async pull(controller) {
+            if (step === 0) {
+              step += 1;
+              controller.enqueue(encoder.encode(
+                'data: {"choices":[{"delta":{"content":"First token."}}]}\n\n'
+              ));
+              return;
+            }
+
+            if (step === 1) {
+              step += 1;
+              await secondChunkGate;
+
+              controller.enqueue(encoder.encode(
+                'data: {"choices":[{"delta":{"content":" Second token."}}]}\n\n'
+              ));
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+              controller.close();
+              streamFinished = true;
+            }
+          }
         })
       };
     }
   });
 
   assert.equal(response.status, 200);
-  assert.equal(inferenceCalls, 1);
+  assert.equal(inferenceCalls, 2);
 
-  const output = await response.text();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
 
-  assert.match(output, /The complete answer is ready\./);
-  assert.match(output, /"done":true/);
+  try {
+    const first = await reader.read();
+    assert.match(decoder.decode(first.value), /First token\./);
+    assert.equal(streamFinished, false);
+
+    releaseSecondChunk();
+
+    let remaining = "";
+
+    while (true) {
+      const result = await reader.read();
+      if (result.done) break;
+      remaining += decoder.decode(result.value);
+    }
+
+    assert.match(remaining, /Second token\./);
+    assert.match(remaining, /"done":true/);
+    assert.equal(streamFinished, true);
+  } finally {
+    releaseSecondChunk();
+    reader.releaseLock();
+  }
 });
 
 test("Streaming safely encodes quotes and newlines in agent answers", async () => {
+  const encoder = new TextEncoder();
   const answer = 'TIVA says: "Step one".\nStep two is complete.';
 
   const response = await invoke({
     path: "/v1/chat/stream",
-    aiRun: async () => ({
-      response: JSON.stringify({
-        type: "final",
-        answer
-      })
-    })
+    aiRun: async (model, options) => {
+      if (options.stream === false) {
+        return {
+          response: JSON.stringify({
+            type: "final",
+            answer: "Planner placeholder."
+          })
+        };
+      }
+
+      return {
+        response: new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `data: ${JSON.stringify({
+                choices: [{ delta: { content: answer } }]
+              })}\n\n`
+            ));
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          }
+        })
+      };
+    }
   });
 
   assert.equal(response.status, 200);
