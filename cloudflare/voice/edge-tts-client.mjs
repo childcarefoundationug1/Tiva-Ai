@@ -161,7 +161,16 @@ export async function synthesizeEdgeTts(
   let callbackChain = Promise.resolve();
 
   try {
-    const response = await fetchImpl(url, {
+    const handshakeUrl = new URL(url);
+
+    if (handshakeUrl.protocol !== "wss:") {
+      throw new Error("Edge TTS WebSocket URL must use wss.");
+    }
+
+    // Cloudflare fetch() WebSocket upgrades require HTTPS, not WSS.
+    handshakeUrl.protocol = "https:";
+
+    const response = await fetchImpl(handshakeUrl.toString(), {
       method: "GET",
       headers: buildEdgeTtsHeaders(),
       signal: controller.signal,

@@ -1076,10 +1076,17 @@ test("TTS endpoint returns Edge TTS MP3 audio using en-US-AriaNeural", async () 
 
   const socket = new MockWebSocket();
 
-  const fetchImpl = async (input) => {
-    const url = String(input);
+  const fetchImpl = async (input, options) => {
+    const url = new URL(String(input));
 
-    if (url.includes("speech.platform.bing.com")) {
+    if (url.hostname === "speech.platform.bing.com") {
+      assert.equal(url.protocol, "https:");
+      assert.ok(url.searchParams.has("TrustedClientToken"));
+      assert.ok(url.searchParams.has("ConnectionId"));
+      assert.ok(url.searchParams.has("Sec-MS-GEC"));
+      assert.ok(url.searchParams.has("Sec-MS-GEC-Version"));
+      assert.equal(options.headers.Upgrade, "websocket");
+
       return { status: 101, webSocket: socket };
     }
 
