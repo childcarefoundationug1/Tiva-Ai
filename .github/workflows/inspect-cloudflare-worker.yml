@@ -1,0 +1,154 @@
+name: Inspect TIVA Production Worker
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - tiva-first-release-integration
+    paths:
+      - '.github/workflows/inspect-cloudflare-worker.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Read production Worker configuration
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TIVA_CLOUDFLARE_INSPECTION_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+
+          RESPONSE=$(mktemp)
+          trap 'rm -f "$RESPONSE"' EXIT
+
+          HTTP_CODE=$(curl -sS \
+            -o "$RESPONSE" \
+            -w "%{http_code}" \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/tiva-cloud-api/settings" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}")
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "Cloudflare API returned HTTP $HTTP_CODE"
+            jq '{success, errors}' "$RESPONSE"
+            exit 1
+          fi
+
+          jq -e '.success == true' "$RESPONSE" >/dev/null
+
+          echo "===== PRODUCTION RUNTIME ====="
+          jq '{
+            compatibility_date: .result.compatibility_date,
+            compatibility_flags: .result.compatibility_flags
+          }' "$RESPONSE"
+
+          echo
+          echo "===== EXISTING BINDINGS ====="
+
+          jq '[
+            .result.bindings[]? |
+            {
+              name,
+              type,
+              namespace_id,
+              database_name,
+              database_id,
+              class_name,
+              script_name,
+              simple,
+              id
+            }
+          ]' "$RESPONSE"
+
+          echo
+          echo
+          echo "===== NON-SECRET PRODUCTION VARIABLES ====="
+
+          jq '[
+            .result.bindings[]? |
+            select(.type == "plain_text") |
+            {
+              name,
+              value: .text
+            }
+          ]' "$RESPONSE"
+
+          echo
+          echo "===== SECRET BINDING NAMES ONLY ====="
+
+          jq '[
+            .result.bindings[]? |
+            select(.type == "secret_text") |
+            {
+              name,
+              type
+            }
+          ]' "$RESPONSE"
+
+          echo "READ-ONLY INSPECTION COMPLETE."
+
+      - name: Inspect production Durable Object namespaces
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TIVA_CLOUDFLARE_INSPECTION_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+
+          PAGE=1
+          TOTAL_PAGES=1
+          RESULTS=$(mktemp)
+          RESPONSE=$(mktemp)
+          trap 'rm -f "$RESULTS" "$RESPONSE"' EXIT
+
+          while [ "$PAGE" -le "$TOTAL_PAGES" ]; do
+            HTTP_CODE=$(curl -sS \
+              -o "$RESPONSE" \
+              -w "%{http_code}" \
+              "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/durable_objects/namespaces?page=${PAGE}&per_page=1000" \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}")
+
+            if [ "$HTTP_CODE" != "200" ]; then
+              echo "Cloudflare namespace API returned HTTP $HTTP_CODE"
+              jq '{success, errors}' "$RESPONSE"
+              exit 1
+            fi
+
+            jq -e '.success == true' "$RESPONSE" >/dev/null
+
+            jq -c '.result // []' "$RESPONSE" >> "$RESULTS"
+
+            TOTAL_PAGES=$(jq -r '.result_info.total_pages // 1' "$RESPONSE")
+            PAGE=$((PAGE + 1))
+          done
+
+          echo "===== PRODUCTION DURABLE OBJECT NAMESPACES ====="
+
+          jq -s 'add // [] | map({
+            id,
+            name,
+            class,
+            script,
+            use_sqlite
+          })' "$RESULTS"
+
+          echo
+          echo "===== TIVA VOICE SESSION NAMESPACE ====="
+
+          jq -s '
+            add // [] |
+            map(select(
+              .class == "TivaVoiceSession" and
+              .script == "tiva-cloud-api"
+            )) |
+            if length == 0 then
+              "No matching TIVA Voice namespace found."
+            else
+              .
+            end
+          ' "$RESULTS"
+
+          echo "READ-ONLY DURABLE OBJECT INSPECTION COMPLETE."
