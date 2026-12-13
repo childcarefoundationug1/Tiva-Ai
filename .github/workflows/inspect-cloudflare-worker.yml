@@ -65,4 +65,28 @@ jobs:
           ]' "$RESPONSE"
 
           echo
+          echo
+          echo "===== NON-SECRET PRODUCTION VARIABLES ====="
+
+          jq '[
+            .result.bindings[]? |
+            select(.type == "plain_text") |
+            {
+              name,
+              value: .text
+            }
+          ]' "$RESPONSE"
+
+          echo
+          echo "===== SECRET BINDING NAMES ONLY ====="
+
+          jq '[
+            .result.bindings[]? |
+            select(.type == "secret_text") |
+            {
+              name,
+              type
+            }
+          ]' "$RESPONSE"
+
           echo "READ-ONLY INSPECTION COMPLETE."
