@@ -548,12 +548,12 @@ class ChatScreenState extends State<ChatScreen> {
       if (voiceConversation) {
         try {
           await voice.speak(reply);
-        } catch (_) {
+        } catch (e) {
           if (mounted) {
             setState(() {
               error = [
                 error,
-                'Reply received, but text-to-speech is unavailable.'
+                'TIVA speech failed: $e'
               ].whereType<String>().join(' ');
             });
           }
@@ -993,9 +993,9 @@ class ChatScreenState extends State<ChatScreen> {
   Future<void> _speakText(String text) async {
     try {
       await voice.speak(text);
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
-        setState(() => error = 'Text-to-speech is unavailable on this device.');
+        setState(() => error = 'TIVA speech failed: $e');
       }
     }
   }
@@ -1003,8 +1003,13 @@ class ChatScreenState extends State<ChatScreen> {
   Future<void> speakLatest() async {
     for (final message in messages.reversed) {
       if (message.role == 'assistant') {
-        try { await voice.speak(message.content); }
-        catch (_) { if (mounted) setState(() => error = 'Text-to-speech is unavailable on this device.'); }
+        try {
+          await voice.speak(message.content);
+        } catch (e) {
+          if (mounted) {
+            setState(() => error = 'TIVA speech failed: $e');
+          }
+        }
         return;
       }
     }
