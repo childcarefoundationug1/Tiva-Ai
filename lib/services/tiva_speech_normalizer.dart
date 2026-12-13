@@ -8,6 +8,32 @@ class TivaSpeechNormalizer {
       ' ',
     );
 
+    // Preserve inline code exactly as written.
+    final inlineCode = <String, String>{};
+    text = text.replaceAllMapped(
+      RegExp(r'`([^`]*)`'),
+      (match) {
+        final token = 'TIVAINLINECODE${inlineCode.length}TOKEN';
+        inlineCode[token] = match.group(1) ?? '';
+        return token;
+      },
+    );
+
+    // Extract image descriptions before processing Markdown links.
+    text = text.replaceAllMapped(
+      RegExp(r'!\[([^\]]*)\]\([^)]+\)'),
+      (match) => match.group(1) ?? '',
+    );
+
+    // Keep Markdown link labels and remove their URLs.
+    text = text.replaceAllMapped(
+      RegExp(r'\[([^\]]+)\]\([^)]+\)'),
+      (match) => match.group(1) ?? '',
+    );
+
+    // Remove HTML tags.
+    text = text.replaceAll(RegExp(r'<[^>]*>'), ' ');
+
     // Convert display and inline LaTeX delimiters.
     text = text
         .replaceAll(r'\[', ' ')
@@ -17,7 +43,7 @@ class TivaSpeechNormalizer {
         .replaceAll(r'\$', ' ')
         .replaceAll(r'$', ' ');
 
-    // Preserve the meaning of negative logarithms in spoken output.
+    // Preserve the meaning of negative logarithms.
     text = text
         .replaceAll(r'-\log', ' negative log ')
         .replaceAll('-log', ' negative log ');
@@ -62,7 +88,7 @@ class TivaSpeechNormalizer {
       },
     );
 
-    // Parentheses are structural, not words to be spoken.
+    // Parentheses are structural outside protected inline code.
     text = text.replaceAll(RegExp(r'[()]'), ' ');
 
     // Convert common mathematical operators.
@@ -78,21 +104,6 @@ class TivaSpeechNormalizer {
         .replaceAll('=', ' equals ')
         .replaceAll('+', ' plus ')
         .replaceAll('/', ' divided by ');
-
-    // Keep image descriptions, not Markdown image syntax.
-    text = text.replaceAllMapped(
-      RegExp(r'!\[([^\]]*)\]\([^)]+\)'),
-      (match) => match.group(1) ?? '',
-    );
-
-    // Remove Markdown links, retaining their readable labels.
-    text = text.replaceAllMapped(
-      RegExp(r'\[([^\]]+)\]\([^)]+\)'),
-      (match) => match.group(1) ?? '',
-    );
-
-    // Remove HTML tags.
-    text = text.replaceAll(RegExp(r'<[^>]*>'), ' ');
 
     // Remove heading, quote and list markers.
     text = text.replaceAll(
@@ -112,13 +123,13 @@ class TivaSpeechNormalizer {
       '',
     );
 
-    // Remove inline code and Markdown emphasis markers.
-    text = text.replaceAll('`', '');
-    text = text.replaceAll('**', '');
-    text = text.replaceAll('__', '');
-    text = text.replaceAll('~~', '');
-    text = text.replaceAll('*', '');
-    text = text.replaceAll('_', '');
+    // Remove Markdown emphasis markers.
+    text = text
+        .replaceAll('**', '')
+        .replaceAll('__', '')
+        .replaceAll('~~', '')
+        .replaceAll('*', '')
+        .replaceAll('_', '');
 
     // Remove remaining LaTeX formatting commands and braces.
     text = text.replaceAll(
@@ -127,9 +138,14 @@ class TivaSpeechNormalizer {
     );
     text = text.replaceAll(RegExp(r'[{}]'), ' ');
 
-    // Avoid reading formatting punctuation aloud.
+    // Normalize whitespace.
     text = text.replaceAll(RegExp(r'[*#`]'), ' ');
     text = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+
+    // Restore inline code after all formatting transformations.
+    for (final entry in inlineCode.entries) {
+      text = text.replaceAll(entry.key, entry.value);
+    }
 
     return text;
   }
