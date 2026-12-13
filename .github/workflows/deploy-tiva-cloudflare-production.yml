@@ -1,0 +1,59 @@
+name: Deploy TIVA Cloudflare Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production_deploy:
+        description: "Authorize deployment to production Worker tiva-cloud-api"
+        required: true
+        type: choice
+        options:
+          - NO
+          - YES
+        default: NO
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tiva-cloudflare-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ inputs.confirm_production_deploy == 'YES' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout first-release branch
+        uses: actions/checkout@v5
+        with:
+          ref: tiva-first-release-integration
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - name: Validate Wrangler configuration and Worker bundle
+        run: npx --yes wrangler@4 deploy --dry-run --config wrangler.jsonc
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check cloudflare/worker.js
+          for file in cloudflare/agent/*.mjs cloudflare/voice/*.mjs cloudflare/tests/*.test.mjs cloudflare/voice/tests/*.test.mjs; do
+            node --check "$file"
+          done
+
+      - name: Run first-release regression tests
+        run: |
+          node --test \
+            cloudflare/tests/worker.integration.test.mjs \
+            cloudflare/tests/agent.*.test.mjs \
+            cloudflare/voice/tests/*.test.mjs
+
+      - name: Deploy TIVA Worker and provision Durable Object namespace
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4 deploy --config wrangler.jsonc
