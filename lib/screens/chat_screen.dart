@@ -100,6 +100,51 @@ class ChatScreenState extends State<ChatScreen> {
 
   String _newId() => DateTime.now().microsecondsSinceEpoch.toString();
 
+  // Merge Android recognition results without repeating words that
+  // were already committed by an earlier partial or final result.
+  String _mergeDictationText(String existing, String incoming) {
+    final oldText = existing.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final newText = incoming.trim().replaceAll(RegExp(r'\s+'), ' ');
+
+    if (oldText.isEmpty) return newText;
+    if (newText.isEmpty) return oldText;
+
+    final oldLower = oldText.toLowerCase();
+    final newLower = newText.toLowerCase();
+
+    if (oldLower == newLower ||
+        oldLower.endsWith(' $newLower')) {
+      return oldText;
+    }
+
+    // Some recognizers return the entire accumulated sentence again.
+    if (newLower.startsWith('$oldLower ')) {
+      return newText;
+    }
+
+    final oldWords = oldText.split(' ');
+    final newWords = newText.split(' ');
+    var overlap = 0;
+    final maximum = oldWords.length < newWords.length
+        ? oldWords.length
+        : newWords.length;
+
+    for (var count = 1; count <= maximum; count++) {
+      final oldTail = oldWords.skip(oldWords.length - count).join(' ');
+      final newHead = newWords.take(count).join(' ');
+
+      if (oldTail.toLowerCase() == newHead.toLowerCase()) {
+        overlap = count;
+      }
+    }
+
+    return [
+      oldText,
+      ...newWords.skip(overlap),
+    ].join(' ');
+  }
+
+
   Future<void> _restoreConversations() async {
     final saved = await store.loadConversations();
     if (!mounted) return;
@@ -846,10 +891,10 @@ class ChatScreenState extends State<ChatScreen> {
 
       // Preserve partial words before starting a fresh Android session.
       if (_dictationCurrent.trim().isNotEmpty) {
-        _dictationCommitted = [
+        _dictationCommitted = _mergeDictationText(
           _dictationCommitted,
-          _dictationCurrent.trim(),
-        ].where((part) => part.isNotEmpty).join(' ');
+          _dictationCurrent,
+        );
         _dictationCurrent = '';
 
         final recognizedSpeech = TivaTranscriptNormalizer.normalize(
@@ -901,18 +946,18 @@ class ChatScreenState extends State<ChatScreen> {
         _dictationCurrent = words.trim();
 
         if (isFinal && _dictationCurrent.isNotEmpty) {
-          _dictationCommitted = [
+          _dictationCommitted = _mergeDictationText(
             _dictationCommitted,
             _dictationCurrent,
-          ].where((part) => part.isNotEmpty).join(' ');
+          );
 
           _dictationCurrent = '';
         }
 
-        final recognizedSpeech = [
+        final recognizedSpeech = _mergeDictationText(
           _dictationCommitted,
           _dictationCurrent,
-        ].where((part) => part.isNotEmpty).join(' ');
+        );
 
         final combined = [
           _dictationBaseText,
