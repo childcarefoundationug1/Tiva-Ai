@@ -1,0 +1,63 @@
+name: Inspect TIVA Production Worker
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Read production Worker configuration
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+
+          RESPONSE=$(mktemp)
+          trap 'rm -f "$RESPONSE"' EXIT
+
+          HTTP_CODE=$(curl -sS \
+            -o "$RESPONSE" \
+            -w "%{http_code}" \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/tiva-cloud-api/settings" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}")
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "Cloudflare API returned HTTP $HTTP_CODE"
+            jq '{success, errors}' "$RESPONSE"
+            exit 1
+          fi
+
+          jq -e '.success == true' "$RESPONSE" >/dev/null
+
+          echo "===== PRODUCTION RUNTIME ====="
+          jq '{
+            compatibility_date: .result.compatibility_date,
+            compatibility_flags: .result.compatibility_flags
+          }' "$RESPONSE"
+
+          echo
+          echo "===== EXISTING BINDINGS ====="
+
+          jq '[
+            .result.bindings[]? |
+            {
+              name,
+              type,
+              namespace_id,
+              database_name,
+              database_id,
+              class_name,
+              script_name,
+              simple,
+              id
+            }
+          ]' "$RESPONSE"
+
+          echo
+          echo "READ-ONLY INSPECTION COMPLETE."
