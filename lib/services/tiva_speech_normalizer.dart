@@ -96,19 +96,19 @@ class TivaSpeechNormalizer {
 
     // Remove heading, quote and list markers.
     text = text.replaceAll(
-      RegExp(r'(?m)^\s{0,3}#{1,6}\s*'),
+      RegExp(r'^\s{0,3}#{1,6}\s*', multiLine: true),
       '',
     );
     text = text.replaceAll(
-      RegExp(r'(?m)^\s*>\s?'),
+      RegExp(r'^\s*>\s?', multiLine: true),
       '',
     );
     text = text.replaceAll(
-      RegExp(r'(?m)^\s*[-+*]\s+'),
+      RegExp(r'^\s*[-+*]\s+', multiLine: true),
       '',
     );
     text = text.replaceAll(
-      RegExp(r'(?m)^\s*\d+[.)]\s+'),
+      RegExp(r'^\s*\d+[.)]\s+', multiLine: true),
       '',
     );
 
