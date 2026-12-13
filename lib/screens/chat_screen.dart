@@ -10,6 +10,7 @@ import '../services/tiva_notification_service.dart';
 import '../services/local_store.dart';
 import '../services/voice_service.dart';
 import '../services/tiva_transcript_normalizer.dart';
+import '../services/tiva_speech_normalizer.dart';
 import 'voice_screen.dart';
 import '../widgets/glass_panel.dart';
 
@@ -273,6 +274,9 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
+    await _stopResponseSpeech();
+    if (!mounted) return;
+
     setState(() {
       _editingMessageIndex = index;
       _selectedMessageIndex = null;
@@ -294,6 +298,9 @@ class ChatScreenState extends State<ChatScreen> {
 
   Future<void> send() async {
     if (sending) return;
+
+    await _stopResponseSpeech();
+    if (!mounted) return;
 
     // Stop normal-chat dictation before sending.
     // Allow the final recognition result to reach the composer first.
@@ -565,7 +572,7 @@ class ChatScreenState extends State<ChatScreen> {
 
       if (voiceConversation) {
         try {
-          await voice.speak(reply);
+          await voice.speak(TivaSpeechNormalizer.normalize(reply));
         } catch (e) {
           if (mounted) {
             setState(() {
@@ -1070,6 +1077,20 @@ class ChatScreenState extends State<ChatScreen> {
     await _copyText(transcript, label: 'Conversation copied');
   }
 
+  Future<void> _stopResponseSpeech() async {
+    _responseSpeechGeneration++;
+
+    if (mounted && _speakingMessageIndex != null) {
+      setState(() => _speakingMessageIndex = null);
+    }
+
+    try {
+      await voice.stopSpeaking();
+    } catch (_) {
+      // Sending and editing must continue if playback shutdown fails.
+    }
+  }
+
   Future<void> _toggleResponseSpeech(int index, String text) async {
     if (_speakingMessageIndex == index) {
       _responseSpeechGeneration++;
@@ -1082,7 +1103,7 @@ class ChatScreenState extends State<ChatScreen> {
     setState(() => _speakingMessageIndex = index);
 
     try {
-      await voice.speak(text);
+      await voice.speak(TivaSpeechNormalizer.normalize(text));
     } catch (e) {
       if (mounted && _responseSpeechGeneration == generation) {
         setState(() => error = 'TIVA speech failed: $e');
@@ -1100,7 +1121,7 @@ class ChatScreenState extends State<ChatScreen> {
     for (final message in messages.reversed) {
       if (message.role == 'assistant') {
         try {
-          await voice.speak(message.content);
+          await voice.speak(TivaSpeechNormalizer.normalize(message.content));
         } catch (e) {
           if (mounted) {
             setState(() => error = 'TIVA speech failed: $e');
