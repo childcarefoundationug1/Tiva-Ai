@@ -9,11 +9,11 @@ import {
 } from "./edge-tts-protocol.mjs";
 
 const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
-const CHROMIUM_VERSION = "143.0.3650.75";
+const CHROMIUM_VERSION = "155.0.4283.45";
 const SEC_MS_GEC_VERSION = `2-${CHROMIUM_VERSION}`;
 
 const ENDPOINT =
-  "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1";
+  "wss://api.msedgeservices.com/tts/cognitiveservices/websocket/v1";
 
 const ORIGIN =
   "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold";
@@ -49,7 +49,7 @@ function formatTimestamp(date = new Date()) {
 export function buildEdgeTtsUrl(now = Date.now()) {
   const url = new URL(ENDPOINT);
 
-  url.searchParams.set("TrustedClientToken", TRUSTED_CLIENT_TOKEN);
+  url.searchParams.set("Ocp-Apim-Subscription-Key", TRUSTED_CLIENT_TOKEN);
   url.searchParams.set("ConnectionId", createConnectionId());
 
   return generateSecMsGec(now).then(token => {
@@ -68,7 +68,7 @@ export function buildEdgeTtsHeaders() {
     "User-Agent":
       `Mozilla/5.0 (Windows NT 10.0; Win64; x64) ` +
       `AppleWebKit/537.36 (KHTML, like Gecko) ` +
-      `Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0`,
+      `Chrome/155.0.0.0 Safari/537.36 Edg/155.0.0.0`,
     "Accept-Language": "en-US,en;q=0.9",
     "Cookie": `muid=${randomMuid()};`,
   };
@@ -119,6 +119,7 @@ function parseJsonBody(body, path) {
     throw new Error(`Invalid Edge TTS ${path} response.`);
   }
 }
+
 
 export async function synthesizeEdgeTts(
   text,
@@ -180,8 +181,20 @@ export async function synthesizeEdgeTts(
 
     if (!socket) {
       const status = response?.status ?? "unknown";
+      const diagnostics = {
+        status,
+        statusText: response?.statusText || "",
+        retryAfter: response?.headers?.get("retry-after") || null,
+        cdnTraceId: response?.headers?.get("x-cdn-traceid") || null,
+        contentType: response?.headers?.get("content-type") || null,
+        server: response?.headers?.get("server") || null,
+      };
+
+
       throw new Error(
-        `Edge TTS WebSocket handshake failed (${status}).`,
+        `Edge TTS WebSocket handshake failed: ${
+          JSON.stringify(diagnostics)
+        }`,
       );
     }
 
@@ -277,9 +290,7 @@ export async function synthesizeEdgeTts(
             }
 
             if (path === "response") {
-              throw new Error(
-                `Edge TTS response: ${parsed.body.slice(0, 500)}`,
-              );
+              return;
             }
 
             throw new Error(

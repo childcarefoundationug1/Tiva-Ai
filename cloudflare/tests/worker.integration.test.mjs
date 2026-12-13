@@ -1013,9 +1013,29 @@ test("TTS endpoint rejects speech exceeding 4000 characters", async () => {
 });
 
 test("TTS endpoint hides Edge TTS provider failures", async () => {
+  const fetchImpl = async input => {
+    const url = new URL(String(input));
+
+    if (
+      url.hostname ===
+      "www.googleapis.com"
+    ) {
+      return Response.json(
+        { keys: [signingKey] },
+        { headers: { "Cache-Control": "max-age=60" } }
+      );
+    }
+
+    return Response.json(
+      { error: "Simulated Edge TTS provider failure" },
+      { status: 503 }
+    );
+  };
+
   const response = await invoke({
     path: "/v1/tts",
-    body: { text: "Hello TIVA" }
+    body: { text: "Hello TIVA" },
+    fetchImpl
   });
 
   const data = await response.json();
@@ -1050,6 +1070,10 @@ test("TTS endpoint returns Edge TTS MP3 audio using en-US-AriaNeural", async () 
           data: "Path:turn.start\r\n\r\n"
         }));
 
+        this.dispatchEvent(new MessageEvent("message", {
+          data: "Path:response\r\n\r\n"
+        }));
+
         const frameHeader = new TextEncoder().encode("Path:audio\r\n");
         const frame = new Uint8Array(
           2 + frameHeader.length + expectedAudio.length
@@ -1079,9 +1103,9 @@ test("TTS endpoint returns Edge TTS MP3 audio using en-US-AriaNeural", async () 
   const fetchImpl = async (input, options) => {
     const url = new URL(String(input));
 
-    if (url.hostname === "speech.platform.bing.com") {
+    if (url.hostname === "api.msedgeservices.com") {
       assert.equal(url.protocol, "https:");
-      assert.ok(url.searchParams.has("TrustedClientToken"));
+      assert.ok(url.searchParams.has("Ocp-Apim-Subscription-Key"));
       assert.ok(url.searchParams.has("ConnectionId"));
       assert.ok(url.searchParams.has("Sec-MS-GEC"));
       assert.ok(url.searchParams.has("Sec-MS-GEC-Version"));
