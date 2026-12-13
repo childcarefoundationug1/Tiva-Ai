@@ -43,6 +43,7 @@ class VoiceService {
   Future<bool> listen({
     required void Function(String words, bool isFinal) onResult,
     void Function(double level)? onSoundLevel,
+    bool continuous = false,
   }) async {
     final ready = await initialize();
     if (!ready) return false;
@@ -53,8 +54,12 @@ class VoiceService {
         result.finalResult,
       ),
       onSoundLevelChange: onSoundLevel,
-      listenFor: const Duration(seconds: 45),
-      pauseFor: const Duration(seconds: 3),
+      listenFor: continuous
+          ? const Duration(hours: 1)
+          : const Duration(seconds: 45),
+      pauseFor: continuous
+          ? const Duration(seconds: 30)
+          : const Duration(seconds: 3),
       listenOptions: SpeechListenOptions(
         partialResults: true,
         cancelOnError: true,

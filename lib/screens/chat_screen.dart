@@ -12,7 +12,6 @@ import '../services/voice_service.dart';
 import '../services/tiva_transcript_normalizer.dart';
 import 'voice_screen.dart';
 import '../widgets/glass_panel.dart';
-import '../widgets/tiva_error_notice.dart';
 
 class _ChatMessage {
   final String role;
@@ -64,6 +63,9 @@ class ChatScreenState extends State<ChatScreen> {
   bool _dictationActive = false;
   int _dictationGeneration = 0;
   int _dictationSegment = 0;
+  bool _dictationRestartScheduled = false;
+  int _dictationStartFailures = 0;
+  int _dictationListeningChecks = 0;
   String _dictationBaseText = '';
   String _dictationCommitted = '';
   String _dictationCurrent = '';
@@ -80,6 +82,16 @@ class ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     conversationId = _newId();
+    voice.onRecognitionStatus = (status) {
+      if (status.toLowerCase() == 'done' && _dictationActive) {
+        _scheduleDictationRestart(_dictationGeneration);
+      }
+    };
+    voice.onRecognitionError = (_) {
+      if (_dictationActive) {
+        _scheduleDictationRestart(_dictationGeneration);
+      }
+    };
     _restoreConversations();
   }
 
@@ -148,6 +160,10 @@ class ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _dictationActive = false;
+    _dictationGeneration++;
+    voice.onRecognitionStatus = null;
+    voice.onRecognitionError = null;
     controller.dispose();
     scrollController.dispose();
     service.close();
@@ -583,14 +599,6 @@ class ChatScreenState extends State<ChatScreen> {
         }
       });
 
-      if (serviceError != null &&
-          !serviceError.showOriginalMessage) {
-        showTivaErrorNotice(
-          context,
-          isOffline: serviceError.isOffline,
-        );
-      }
-
       // Preserve the user's message and any partial AI response when possible.
       try {
         await _saveCurrent();
@@ -770,6 +778,9 @@ class ChatScreenState extends State<ChatScreen> {
     if (sending) return;
 
     _dictationActive = true;
+    _dictationRestartScheduled = false;
+    _dictationStartFailures = 0;
+    _dictationListeningChecks = 0;
     final generation = ++_dictationGeneration;
 
     _dictationBaseText = controller.text.trim();
@@ -786,6 +797,79 @@ class ChatScreenState extends State<ChatScreen> {
     await _listenDictationSegment(generation);
   }
 
+  void _scheduleDictationRestart(int generation) {
+    if (!mounted ||
+        !_dictationActive ||
+        generation != _dictationGeneration ||
+        _dictationRestartScheduled) {
+      return;
+    }
+
+    _dictationRestartScheduled = true;
+
+    Future.delayed(const Duration(milliseconds: 500), () async {
+      if (!mounted ||
+          generation != _dictationGeneration ||
+          !_dictationActive) {
+        return;
+      }
+
+      if (voice.isListening) {
+        _dictationListeningChecks++;
+
+        // Recover if Android leaves the previous recognition session stuck.
+        if (_dictationListeningChecks >= 8) {
+          try {
+            await voice.stopListening();
+          } catch (_) {
+            // Continue recovery without displaying technical errors.
+          }
+          _dictationListeningChecks = 0;
+        }
+
+        _dictationRestartScheduled = false;
+        _scheduleDictationRestart(generation);
+        return;
+      }
+
+      _dictationRestartScheduled = false;
+      _dictationListeningChecks = 0;
+
+      // Preserve partial words before starting a fresh Android session.
+      if (_dictationCurrent.trim().isNotEmpty) {
+        _dictationCommitted = [
+          _dictationCommitted,
+          _dictationCurrent.trim(),
+        ].where((part) => part.isNotEmpty).join(' ');
+        _dictationCurrent = '';
+
+        final recognizedSpeech = TivaTranscriptNormalizer.normalize(
+          _dictationCommitted,
+        );
+        final combined = [
+          _dictationBaseText,
+          recognizedSpeech,
+        ].where((part) => part.isNotEmpty).join(' ');
+
+        controller.value = TextEditingValue(
+          text: combined,
+          selection: TextSelection.collapsed(offset: combined.length),
+        );
+      }
+
+      _dictationStartFailures++;
+      if (_dictationStartFailures > 8) {
+        _dictationActive = false;
+        if (mounted) {
+          setState(() => listening = false);
+        }
+        return;
+      }
+
+      await _listenDictationSegment(generation);
+    });
+  }
+
   Future<void> _listenDictationSegment(int generation) async {
     if (!_dictationActive ||
         generation != _dictationGeneration ||
@@ -797,6 +881,7 @@ class ChatScreenState extends State<ChatScreen> {
     _dictationCurrent = '';
 
     final started = await voice.listen(
+      continuous: true,
       onResult: (words, isFinal) {
         if (!mounted ||
             !_dictationActive ||
@@ -832,28 +917,21 @@ class ChatScreenState extends State<ChatScreen> {
           );
         });
 
-        if (isFinal) {
-          Future.delayed(const Duration(milliseconds: 250), () {
-            if (_dictationActive &&
-                generation == _dictationGeneration &&
-                mounted) {
-              _listenDictationSegment(generation);
-            }
-          });
-        }
       },
     );
 
-    if (!started &&
+    if (started &&
+        segment == _dictationSegment &&
+        _dictationActive &&
+        generation == _dictationGeneration) {
+      _dictationStartFailures = 0;
+      _dictationListeningChecks = 0;
+    } else if (!started &&
         segment == _dictationSegment &&
         _dictationActive &&
         generation == _dictationGeneration &&
         mounted) {
-      _dictationActive = false;
-      setState(() {
-        listening = false;
-        error = 'Speech recognition stopped or is unavailable. Check microphone permission and Android speech services.';
-      });
+      _scheduleDictationRestart(generation);
     }
   }
 
@@ -1392,27 +1470,6 @@ class ChatScreenState extends State<ChatScreen> {
                       },
                     ),
         ),
-
-        if (error != null)
-          Container(
-            width: double.infinity,
-            margin: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-            padding: const EdgeInsets.all(11),
-            decoration: BoxDecoration(
-              color: const Color(0xAA3A202B),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: Colors.redAccent.withValues(alpha: .3),
-              ),
-            ),
-            child: Text(
-              error!,
-              style: const TextStyle(
-                fontSize: 12,
-                height: 1.4,
-              ),
-            ),
-          ),
 
         if (_editingMessageIndex != null)
           Container(

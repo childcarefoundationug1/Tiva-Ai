@@ -7,7 +7,6 @@ import '../services/voice_service.dart';
 import '../services/live_voice_service.dart';
 import '../services/tiva_transcript_normalizer.dart';
 import '../theme/tiva_theme.dart';
-import '../widgets/tiva_error_notice.dart';
 
 enum VoiceState { idle, listening, thinking, speaking }
 
@@ -718,13 +717,6 @@ final List<Map<String, String>> voiceMessages = [];
                   "Could not complete TIVA's response: $e";
         });
 
-        if (serviceError != null &&
-            !serviceError.showOriginalMessage) {
-          showTivaErrorNotice(
-            context,
-            isOffline: serviceError.isOffline,
-          );
-        }
       }
     } finally {
       if (liveTurn && identical(_liveResponseAbort, abortController)) {
@@ -891,20 +883,6 @@ final List<Map<String, String>> voiceMessages = [];
                           ),
                         ),
                       ),
-                      if (error != null) ...[
-                        const SizedBox(height: 12),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 24),
-                          child: Text(
-                            error!,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: TivaColors.pink,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                      ],
                       const Spacer(flex: 2),
                     ],
                   );
