@@ -169,6 +169,16 @@ final List<Map<String, String>> voiceMessages = [];
         break;
 
       case 'microphone.level':
+        final now = DateTime.now();
+        if (_lastLiveSoundDiagnosticAt == null ||
+            now.difference(_lastLiveSoundDiagnosticAt!).inMilliseconds >= 1000) {
+          _lastLiveSoundDiagnosticAt = now;
+          debugPrint(
+            'TIVA_LIVE_MIC_RMS rms=${event['rms']} '
+            'level=${event['level']}',
+          );
+        }
+
         final level = event['level'];
         if (level is num) {
           final nextLevel = level.toDouble().clamp(0.0, 1.0).toDouble();
@@ -179,6 +189,9 @@ final List<Map<String, String>> voiceMessages = [];
         break;
 
       case 'input.speech.started':
+        debugPrint(
+          'TIVA_LIVE_SERVER_SPEECH_STARTED rms=${event['rms']}',
+        );
         setState(() {
           state = VoiceState.listening;
           error = null;
