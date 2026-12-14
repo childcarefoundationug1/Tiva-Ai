@@ -139,9 +139,95 @@ final List<Map<String, String>> voiceMessages = [];
 
     switch (type) {
       case 'ready':
+        // A WebSocket handshake is not proof that Android recording started.
+        setState(() {
+          state = VoiceState.thinking;
+          error = null;
+          soundLevel = 0;
+        });
+        break;
+
+      case 'microphone.started':
         setState(() {
           state = VoiceState.listening;
           error = null;
+        });
+        break;
+
+      case 'microphone.frames.received':
+        debugPrint(
+          'TIVA_LIVE_PCM_SERVER frames=${event['framesReceived']} '
+          'captureMs=${event['captureMs']}',
+        );
+        break;
+
+      case 'microphone.uplink.sent':
+        debugPrint(
+          'TIVA_LIVE_PCM_UPLINK frames=${event['framesSent']} '
+          'chunks=${event['chunks']}',
+        );
+        break;
+
+      case 'microphone.level':
+        final level = event['level'];
+        if (level is num) {
+          final nextLevel = level.toDouble().clamp(0.0, 1.0).toDouble();
+          if ((nextLevel - soundLevel).abs() >= 0.008) {
+            setState(() => soundLevel = nextLevel);
+          }
+        }
+        break;
+
+      case 'input.speech.started':
+        setState(() {
+          state = VoiceState.listening;
+          error = null;
+        });
+        break;
+
+      case 'input.speech.ended':
+        setState(() {
+          state = VoiceState.thinking;
+          soundLevel = 0;
+        });
+        break;
+
+      case 'transcript.empty':
+        setState(() {
+          error = 'I did not catch that. Please try speaking again.';
+          state = liveVoice.isConnected ? VoiceState.listening : VoiceState.idle;
+        });
+        break;
+
+      case 'playback.paused':
+        setState(() {
+          state = VoiceState.listening;
+        });
+        break;
+
+      case 'playback.resumed':
+        setState(() {
+          state = VoiceState.speaking;
+          error = null;
+        });
+        break;
+
+      case 'microphone.stopped':
+        setState(() {
+          soundLevel = 0;
+          state = VoiceState.thinking;
+          error = 'Microphone stopped. TIVA is attempting to reconnect it.';
+        });
+        break;
+
+      case 'microphone.error':
+        final message = event['message'];
+        setState(() {
+          soundLevel = 0;
+          error = message is String
+              ? message
+              : 'TIVA could not access the Android microphone.';
+          state = VoiceState.idle;
         });
         break;
 
@@ -183,12 +269,16 @@ final List<Map<String, String>> voiceMessages = [];
         break;
 
       case 'error':
+      case 'voice.error':
+      case 'response.error':
         final message = event['message'];
         setState(() {
           error = message is String
               ? message
-              : 'TIVA Live Voice encountered a connection error.';
-          state = VoiceState.idle;
+              : 'TIVA Live Voice encountered an error.';
+          state = liveVoice.isConnected && !_microphoneMuted
+              ? VoiceState.listening
+              : VoiceState.idle;
         });
         break;
 

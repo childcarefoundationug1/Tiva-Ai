@@ -156,6 +156,11 @@ export class VoiceActivityDetector {
         this.noiseRms =
           this.noiseRms * 0.95 + rms * 0.05;
 
+        // Sub-threshold fragments must not accumulate across separate
+        // pauses; otherwise unrelated noise can eventually trigger speech.
+        this.pendingSpeech = [];
+        this.speechMs = 0;
+
         this.preroll.push(pcm.slice());
 
         const maximumFrames = Math.ceil(

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -52,6 +53,16 @@ class LiveVoiceService {
   bool _muted = false;
   bool _disposed = false;
   bool _playing = false;
+  bool _playbackPaused = false;
+  bool _microphoneStarting = false;
+
+  DateTime? _lastLevelEventAt;
+  double _smoothedMicrophoneLevel = 0;
+  double _estimatedNoiseRms = 120;
+  Timer? _microphoneRestartTimer;
+  int _microphoneChunkCount = 0;
+  int _uplinkFrameCount = 0;
+  bool _reportedSocketNotWritable = false;
 
   int _frameSequence = 0;
   int _activeResponseId = -1;
@@ -134,16 +145,18 @@ class LiveVoiceService {
         _handleSocketMessage,
         onError: (Object error) {
           _emit('error', {'message': 'Live Voice connection failed: $error'});
-          _connected = false;
+          _handleSocketClosed();
         },
-        onDone: () {
-          _connected = false;
-          _emit('disconnected');
-        },
+        onDone: _handleSocketClosed,
         cancelOnError: false,
       );
 
       _connected = true;
+      // Sequence numbers and capture timestamps are session-scoped. Do not
+      // reset them when only the Android recorder is restarted.
+      _frameSequence = 0;
+      _reportedSocketNotWritable = false;
+      _captureClock = Stopwatch()..start();
 
       await _player.setReleaseMode(ReleaseMode.stop);
 
@@ -165,39 +178,161 @@ class LiveVoiceService {
     if (!_connected) {
       throw StateError('Connect to Live Voice before starting the microphone.');
     }
-
     if (_muted) return;
+    if (_microphoneSubscription != null || _microphoneStarting) return;
 
-    if (!await _recorder.hasPermission()) {
-      throw Exception('Microphone permission was not granted.');
+    _microphoneStarting = true;
+    _microphoneRestartTimer?.cancel();
+
+    try {
+      final hasPermission = await _recorder.hasPermission();
+      if (!hasPermission) {
+        throw Exception('Microphone permission was not granted.');
+      }
+
+      // The recorder belongs exclusively to this service. Stop any stale
+      // native recording session before opening a fresh PCM stream.
+      try {
+        await _recorder.stop();
+      } catch (_) {}
+
+      _pendingPcm.clear();
+      _microphoneChunkCount = 0;
+      _uplinkFrameCount = 0;
+
+      final stream = await _recorder.startStream(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: _sampleRate,
+          numChannels: _channels,
+        ),
+      );
+
+      _microphoneSubscription = stream.listen(
+        _handleMicrophoneAudio,
+        onError: (Object error, StackTrace stackTrace) {
+          _emit('microphone.error', {
+            'message': 'Android microphone stream failed: $error',
+          });
+          _scheduleMicrophoneRestart();
+        },
+        onDone: _handleMicrophoneStreamDone,
+        cancelOnError: false,
+      );
+
+      _emit('microphone.started', {
+        'sampleRate': _sampleRate,
+        'channels': _channels,
+        'format': 'pcm_s16le',
+        'frameBytes': _frameBytes,
+      });
+    } catch (_) {
+      _microphoneSubscription = null;
+      _resetMicrophoneLevel();
+      try {
+        await _recorder.stop();
+      } catch (_) {}
+      rethrow;
+    } finally {
+      _microphoneStarting = false;
     }
-
-    await _microphoneSubscription?.cancel();
-
-    final stream = await _recorder.startStream(
-      const RecordConfig(
-        encoder: AudioEncoder.pcm16bits,
-        sampleRate: _sampleRate,
-        numChannels: _channels,
-      ),
-    );
-
-    _captureClock = Stopwatch()..start();
-
-    _microphoneSubscription = stream.listen(
-      _handleMicrophoneAudio,
-      onError: (Object error) {
-        _emit('error', {'message': 'Microphone error: $error'});
-      },
-    );
-
-    _emit('microphone.started');
   }
 
   final BytesBuilder _pendingPcm = BytesBuilder(copy: false);
 
+  double _calculatePcmRms(Uint8List bytes) {
+    final sampleCount = bytes.length ~/ 2;
+    if (sampleCount == 0) return 0;
+
+    final view = ByteData.sublistView(bytes, 0, sampleCount * 2);
+    var energy = 0.0;
+    for (var index = 0; index < sampleCount; index++) {
+      final sample = view.getInt16(index * 2, Endian.little).toDouble();
+      energy += sample * sample;
+    }
+    return math.sqrt(energy / sampleCount);
+  }
+
+  void _updateMicrophoneLevel(Uint8List chunk) {
+    final rms = _calculatePcmRms(chunk);
+
+    // Slowly track quiet room noise. A steady background hum therefore
+    // becomes the floor instead of holding the orb permanently active.
+    if (rms < math.max(900, _estimatedNoiseRms * 2.0)) {
+      _estimatedNoiseRms =
+          (_estimatedNoiseRms * 0.96) + (rms * 0.04);
+    }
+
+    final gate = math.max(180.0, _estimatedNoiseRms * 1.45);
+    final target = rms <= gate
+        ? 0.0
+        : ((rms - gate) / 4200.0).clamp(0.0, 1.0).toDouble();
+
+    // Fast attack and smooth release make speech visible without jitter.
+    _smoothedMicrophoneLevel = target >= _smoothedMicrophoneLevel
+        ? target
+        : _smoothedMicrophoneLevel * 0.68;
+    if (_smoothedMicrophoneLevel < 0.012) {
+      _smoothedMicrophoneLevel = 0;
+    }
+
+    final now = DateTime.now();
+    if (_lastLevelEventAt == null ||
+        now.difference(_lastLevelEventAt!) >=
+            const Duration(milliseconds: 100)) {
+      _lastLevelEventAt = now;
+      _emit('microphone.level', {
+        'level': _smoothedMicrophoneLevel,
+        'rms': rms.round(),
+      });
+    }
+  }
+
+  void _resetMicrophoneLevel() {
+    _smoothedMicrophoneLevel = 0;
+    _estimatedNoiseRms = 120;
+    _lastLevelEventAt = null;
+    _emit('microphone.level', {'level': 0.0, 'rms': 0});
+  }
+
+  void _handleMicrophoneStreamDone() {
+    _microphoneSubscription = null;
+    _resetMicrophoneLevel();
+    _emit('microphone.stopped');
+    _scheduleMicrophoneRestart();
+  }
+
+  void _scheduleMicrophoneRestart() {
+    if (_disposed || !_connected || _muted || _microphoneStarting) return;
+    _microphoneRestartTimer?.cancel();
+    final previousSubscription = _microphoneSubscription;
+    _microphoneSubscription = null;
+    if (previousSubscription != null) {
+      unawaited(previousSubscription.cancel());
+    }
+    unawaited(_recorder.stop());
+    _pendingPcm.clear();
+    _resetMicrophoneLevel();
+    _microphoneRestartTimer = Timer(
+      const Duration(milliseconds: 500),
+      () => unawaited(_startMicrophoneSafely()),
+    );
+  }
+
   void _handleMicrophoneAudio(Uint8List chunk) {
-    if (!_connected || _muted || _socket == null) return;
+    if (!_connected || _muted) return;
+    _microphoneChunkCount++;
+    _updateMicrophoneLevel(chunk);
+
+    if (_socket == null || _socket!.readyState != WebSocket.open) {
+      if (!_reportedSocketNotWritable) {
+        _reportedSocketNotWritable = true;
+        _emit('microphone.error', {
+          'message': 'Microphone audio is captured but the voice connection is not writable.',
+        });
+      }
+      return;
+    }
 
     _pendingPcm.add(chunk);
 
@@ -205,9 +340,7 @@ class LiveVoiceService {
       final pending = _pendingPcm.takeBytes();
       final frame = Uint8List.fromList(pending.sublist(0, _frameBytes));
       final remaining = pending.sublist(_frameBytes);
-
       _pendingPcm.add(remaining);
-
       _sendUplinkFrame(frame);
     }
   }
@@ -230,16 +363,31 @@ class LiveVoiceService {
 
     frame.setRange(_uplinkHeaderBytes, frame.length, pcm);
 
-    socket.add(frame);
+    try {
+      socket.add(frame);
+      _uplinkFrameCount++;
+      if (_uplinkFrameCount % 50 == 0) {
+        _emit('microphone.uplink.sent', {
+          'chunks': _microphoneChunkCount,
+          'framesSent': _uplinkFrameCount,
+          'captureMs': _captureClock?.elapsedMilliseconds ?? 0,
+        });
+      }
+    } catch (error) {
+      _emit('microphone.error', {
+        'message': 'Could not transmit microphone audio: $error',
+      });
+      _scheduleMicrophoneRestart();
+    }
   }
 
   void _handleSocketMessage(dynamic message) {
     if (message is String) {
       _handleControlEvent(message);
-    } else if (message is List<int>) {
-      _handleDownlinkAudio(Uint8List.fromList(message));
     } else if (message is Uint8List) {
       _handleDownlinkAudio(message);
+    } else if (message is List<int>) {
+      _handleDownlinkAudio(Uint8List.fromList(message));
     } else if (message is ByteBuffer) {
       _handleDownlinkAudio(message.asUint8List());
     }
@@ -275,6 +423,16 @@ class LiveVoiceService {
 
       if (type == 'response.cancelled') {
         unawaited(_stopPlaybackForInterruption(sendProgress: false));
+      }
+
+      if (type == 'playback.pause') {
+        unawaited(_pausePlaybackForInterruption());
+        return;
+      }
+
+      if (type == 'playback.resume') {
+        unawaited(_resumePlaybackAfterInterruption());
+        return;
       }
 
       if (type == 'session.ready') {
@@ -344,7 +502,7 @@ class LiveVoiceService {
   }
 
   Future<void> _playNextSentence() async {
-    if (_playing || _playQueue.isEmpty || !_connected) return;
+    if (_playing || _playbackPaused || _playQueue.isEmpty || !_connected) return;
 
     final sentence = _playQueue.removeAt(0);
 
@@ -391,13 +549,11 @@ class LiveVoiceService {
     _sendPlaybackProgress();
 
     final responseId = _activeResponseId;
-
     _playedSentences[responseId] =
         (_playedSentences[responseId] ?? 0) + 1;
 
     _playing = false;
     _emit('audio.completed', {'responseId': responseId});
-
     _tryFinishResponse(responseId);
     unawaited(_playNextSentence());
   }
@@ -429,15 +585,77 @@ class LiveVoiceService {
     try {
       await startMicrophone();
     } catch (error) {
-      _emit('error', {
+      _resetMicrophoneLevel();
+      _emit('microphone.error', {
         'message': 'Could not start the Live Voice microphone: $error',
       });
+    }
+  }
+
+  Future<void> _pausePlaybackForInterruption() async {
+    if (!_connected || _playbackPaused) return;
+
+    _playbackPaused = true;
+    _progressTimer?.cancel();
+
+    if (_playing) {
+      try {
+        await _player.pause();
+      } catch (error) {
+        _playbackPaused = false;
+        _emit('error', {'message': 'Could not pause TIVA audio: $error'});
+        return;
+      }
+
+      try {
+        final position = await _player.getCurrentPosition();
+        if (position != null) {
+          _elapsedMs = position.inMilliseconds;
+        }
+      } catch (_) {}
+
+      _sendPlaybackProgress();
+    }
+
+    _sendControl({
+      'type': 'playback.pause.ack',
+      'responseId': _activeResponseId,
+      // -1 means no sentence is currently playing.
+      'sentenceIndex': _playing ? _activeSentenceIndex : -1,
+      'elapsedMs': _playing ? _elapsedMs : 0,
+    });
+
+    _emit('playback.paused');
+  }
+
+  Future<void> _resumePlaybackAfterInterruption() async {
+    if (!_connected || !_playbackPaused) return;
+
+    _playbackPaused = false;
+
+    try {
+      if (_playing) {
+        await _player.resume();
+
+        _progressTimer?.cancel();
+        _progressTimer = Timer.periodic(
+          const Duration(milliseconds: 250),
+          (_) => _sendPlaybackProgress(),
+        );
+      } else {
+        unawaited(_playNextSentence());
+      }
+
+      _emit('playback.resumed');
+    } catch (error) {
+      _emit('error', {'message': 'Could not resume TIVA audio: $error'});
     }
   }
 
   Future<void> _stopPlaybackForInterruption({
     bool sendProgress = true,
   }) async {
+    _playbackPaused = false;
     _progressTimer?.cancel();
 
     if (_playing && sendProgress) {
@@ -455,9 +673,28 @@ class LiveVoiceService {
 
   void _sendControl(Map<String, dynamic> message) {
     final socket = _socket;
-    if (socket == null || !_connected) return;
+    if (socket == null || !_connected || socket.readyState != WebSocket.open) return;
 
-    socket.add(jsonEncode(message));
+    try {
+      socket.add(jsonEncode(message));
+    } catch (error) {
+      _emit('error', {'message': 'Could not send a Live Voice control event: $error'});
+    }
+  }
+
+  void _handleSocketClosed() {
+    if (!_connected) return;
+    _connected = false;
+    _microphoneRestartTimer?.cancel();
+    _microphoneRestartTimer = null;
+    final subscription = _microphoneSubscription;
+    _microphoneSubscription = null;
+    if (subscription != null) unawaited(subscription.cancel());
+    unawaited(_recorder.stop());
+    _pendingPcm.clear();
+    _resetMicrophoneLevel();
+    unawaited(_stopPlaybackForInterruption(sendProgress: false));
+    _emit('disconnected');
   }
 
   Future<void> setMuted(bool muted) async {
@@ -466,12 +703,19 @@ class LiveVoiceService {
     _muted = muted;
 
     if (muted) {
+      _microphoneRestartTimer?.cancel();
       await _microphoneSubscription?.cancel();
       _microphoneSubscription = null;
       await _recorder.stop();
       _pendingPcm.clear();
+      _resetMicrophoneLevel();
     } else {
-      await startMicrophone();
+      try {
+        await startMicrophone();
+      } catch (_) {
+        _muted = true;
+        rethrow;
+      }
     }
 
     _sendControl({'type': 'mute', 'muted': muted});
@@ -479,6 +723,8 @@ class LiveVoiceService {
   }
 
   Future<void> disconnect() async {
+    _microphoneRestartTimer?.cancel();
+    _microphoneRestartTimer = null;
     _progressTimer?.cancel();
     _progressTimer = null;
 
@@ -511,13 +757,17 @@ class LiveVoiceService {
 
     _connected = false;
     _muted = false;
+    _playbackPaused = false;
     _pendingPcm.clear();
+    _resetMicrophoneLevel();
     _audioBuffers.clear();
     _playQueue.clear();
     _expectedSentences.clear();
     _playedSentences.clear();
     _captureClock?.stop();
     _captureClock = null;
+    _frameSequence = 0;
+    _reportedSocketNotWritable = false;
 
     _emit('disconnected');
   }

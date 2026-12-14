@@ -112,6 +112,10 @@ export class TivaVoiceSession {
     this.messageChain = Promise.resolve();
     this.generationTask = null;
     this.generationController = null;
+    this.pausedResponseId = null;
+    this.pauseAckWaiter = null;
+    this.pauseAckTimeoutMs = 2000;
+    this.acceptedAudioFrames = 0;
     this.closed = false;
   }
 
@@ -360,11 +364,29 @@ export class TivaVoiceSession {
       return;
     }
 
+    // Client framing is 20 ms of 16 kHz mono PCM16: exactly 640 bytes.
+    // Reject mismatched payloads rather than treating them as 20 ms in VAD.
+    if (frame.pcm.byteLength !== 640) {
+      this.sendJson('voice.error', {
+        message: 'Invalid microphone frame size. Expected 640 bytes of PCM16 audio.',
+      });
+      return;
+    }
+
     if (
       frame.pcm.byteLength > MAX_FRAME_BYTES ||
       !this.core.acceptClientSequence(frame.frameSeq)
     ) {
       return;
+    }
+
+    this.acceptedAudioFrames++;
+    if (this.acceptedAudioFrames % 50 === 0) {
+      this.sendJson('microphone.frames.received', {
+        framesReceived: this.acceptedAudioFrames,
+        frameSeq: frame.frameSeq,
+        captureMs: frame.captureMs,
+      });
     }
 
     const result = this.vad.process(frame.pcm);
@@ -383,6 +405,41 @@ export class TivaVoiceSession {
           timestamp: Date.now(),
         });
         break;
+
+      case "playback.pause.ack": {
+        const responseId = Number(message.responseId);
+        const sentenceIndex = Number(message.sentenceIndex);
+        const elapsedMs = Number(message.elapsedMs);
+        const waiter = this.pauseAckWaiter;
+
+        if (
+          waiter &&
+          waiter.responseId === responseId &&
+          this.core.active?.id === responseId
+        ) {
+          if (
+            Number.isInteger(sentenceIndex) &&
+            sentenceIndex >= 0 &&
+            Number.isFinite(elapsedMs) &&
+            elapsedMs >= 0
+          ) {
+            this.core.updatePlayback(
+              responseId,
+              sentenceIndex,
+              elapsedMs,
+            );
+          }
+
+          clearTimeout(waiter.timer);
+          this.pauseAckWaiter = null;
+          waiter.resolve(true);
+
+          this.sendJson("playback.pause.acknowledged", {
+            responseId,
+          });
+        }
+        break;
+      }
 
       case "playback.progress": {
         const responseId = Number(message.responseId);
@@ -458,10 +515,39 @@ export class TivaVoiceSession {
 
   async handleSpeechStart(result) {
     if (this.core.active) {
-      await this.interruptResponse("user_speech", null);
-    }
+      // Pause native playback without cancelling generation or discarding
+      // buffered sentence audio. The user can say Continue to resume it.
+      if (this.core.state !== "USER_PAUSED") {
+        this.clearPauseAckWaiter();
+        this.pausedResponseId = this.core.active.id;
 
-    if (this.core.state === "LISTENING") {
+        let resolvePause;
+        const promise = new Promise(resolve => {
+          resolvePause = resolve;
+        });
+
+        const waiter = {
+          responseId: this.pausedResponseId,
+          promise,
+          resolve: resolvePause,
+          timer: null,
+        };
+
+        waiter.timer = setTimeout(() => {
+          if (this.pauseAckWaiter === waiter) {
+            this.pauseAckWaiter = null;
+            waiter.resolve(false);
+          }
+        }, this.pauseAckTimeoutMs);
+
+        this.pauseAckWaiter = waiter;
+
+        this.core.transition("USER_PAUSED", "user_speech_during_playback");
+        this.sendJson("playback.pause", {
+          responseId: this.pausedResponseId,
+        });
+      }
+    } else if (this.core.state === "LISTENING") {
       this.core.transition("USER_SPEAKING", "speech_detected");
     } else if (this.core.state === "USER_PAUSED") {
       this.core.transition("USER_SPEAKING", "speech_resumed");
@@ -474,8 +560,29 @@ export class TivaVoiceSession {
     });
   }
 
+  clearPauseAckWaiter() {
+    const waiter = this.pauseAckWaiter;
+    if (!waiter) return;
+
+    clearTimeout(waiter.timer);
+    this.pauseAckWaiter = null;
+    waiter.resolve(false);
+  }
+
+  async waitForPauseAcknowledgement(responseId) {
+    const waiter = this.pauseAckWaiter;
+    if (!waiter || waiter.responseId !== responseId) return false;
+    return waiter.promise;
+  }
+
   async handleSpeechEnd(result) {
-    if (!result.audio?.length) return;
+    if (!result.audio?.length) {
+      this.sendJson('transcript.empty', { reason: 'empty_audio' });
+      if (!(this.core.state === 'USER_PAUSED' && this.core.active)) {
+        this.returnToListening();
+      }
+      return;
+    }
 
     let pcm;
 
@@ -532,13 +639,47 @@ export class TivaVoiceSession {
         "",
       ).trim();
 
+      if (
+        this.core.active &&
+        this.core.state === "USER_PAUSED" &&
+        this.pausedResponseId === this.core.active.id
+      ) {
+        await this.waitForPauseAcknowledgement(this.pausedResponseId);
+      }
+
       if (!text) {
         this.sendJson("transcript.empty");
-        this.returnToListening();
+        if (!(this.core.state === 'USER_PAUSED' && this.core.active)) {
+          this.returnToListening();
+        }
         return;
       }
 
       this.sendJson("transcript.final", { text });
+
+      if (this.core.active && this.core.state === 'USER_PAUSED') {
+        const command = text.trim().toLowerCase().replace(/[.!?]+$/g, '');
+
+        if (/^(please\s+)?(wait|hold on|pause|stop)(\s+please)?$/.test(command)) {
+          // Keep the active response and the exact native playback position.
+          return;
+        }
+
+        if (/^(please\s+)?(continue|go on|carry on|resume)(\s+please)?$/.test(command)) {
+          const response = this.core.active;
+          const hasSentAudio = response.sentences.some(sentence => sentence.audio);
+          const resumeState = hasSentAudio ? 'PAL_SPEAKING' : 'GENERATING_SPEECH';
+          this.core.transition(resumeState, 'user_requested_resume');
+          this.clearPauseAckWaiter();
+          this.pausedResponseId = null;
+          this.sendJson('playback.resume', { responseId: response.id });
+          return;
+        }
+
+        // A different instruction supersedes the paused answer. Preserve
+        // only the portion confirmed as played before processing the new turn.
+        await this.interruptResponse('user_instruction', null);
+      }
 
       const turn = this.core.beginUserTurn(text);
       const response = this.core.startResponse();
@@ -589,7 +730,9 @@ export class TivaVoiceSession {
         message: "TIVA could not complete that response. Please try again.",
       });
 
-      this.recoverResponse();
+      if (!(this.core.state === 'USER_PAUSED' && this.core.active)) {
+        this.recoverResponse();
+      }
     }
   }
 
@@ -779,6 +922,7 @@ export class TivaVoiceSession {
 
     this.generationController = null;
     this.generationTask = null;
+    this.pausedResponseId = null;
 
     if (this.core.state !== "SESSION_ENDED") {
       this.core.transition("RECOVERING", reason);
@@ -804,6 +948,7 @@ export class TivaVoiceSession {
 
   returnToListening() {
     if (!this.core || this.core.closed) return;
+    if (this.core.active && this.core.state === 'USER_PAUSED') return;
 
     if (this.core.state !== "LISTENING") {
       this.core.transition("RECOVERING", "voice_recovery");
@@ -819,6 +964,8 @@ export class TivaVoiceSession {
 
     this.generationController = null;
     this.generationTask = null;
+    this.clearPauseAckWaiter();
+    this.pausedResponseId = null;
 
     if (this.core && !this.core.closed) {
       this.core.close();
