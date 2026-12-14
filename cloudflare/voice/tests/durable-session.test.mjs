@@ -259,6 +259,53 @@ test("voice pipeline transcribes, streams TIVA speech and completes playback", a
   ));
 });
 
+test("voice pipeline discards Whisper results invalidated by interruption", async () => {
+  let resolveWhisper;
+
+  const whisperPending = new Promise(resolve => {
+    resolveWhisper = resolve;
+  });
+
+  const { session, sent } = makePipelineSession({
+    aiRun: async () => whisperPending,
+
+    agent: async () => {
+      assert.fail("A stale transcription must not start TIVA generation.");
+    },
+  });
+
+  session.core.transition("USER_SPEAKING", "test_speech");
+  session.core.transition("THINKING", "test_speech_ended");
+
+  const transcriptionTask = session.transcribeAndRespond(
+    new Uint8Array([0, 0, 0, 0]),
+  );
+
+  await Promise.resolve();
+
+  await session.interruptResponse("user_interruption", null);
+
+  resolveWhisper({ text: "This request is now stale." });
+  await transcriptionTask;
+
+  const messages = readJsonMessages(sent);
+
+  assert.equal(
+    messages.some(message => message.type === "transcript.final"),
+    false,
+    "Stale transcription must not be published.",
+  );
+
+  assert.equal(
+    messages.some(message => message.type === "response.started"),
+    false,
+    "Stale transcription must not start a response.",
+  );
+
+  assert.equal(session.core.active, null);
+  assert.equal(session.core.state, "LISTENING");
+});
+
 test("voice pipeline cancels speech synthesis when the user interrupts", async () => {
   let synthesisStarted;
 

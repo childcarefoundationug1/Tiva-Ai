@@ -9,7 +9,7 @@ export const VAD_CONFIG = Object.freeze({
   noiseFloor: 150,
   speechRatio: 3,
   speechStartMs: 120,
-  silenceEndMs: 300,
+  silenceEndMs: 850,
   maximumUtteranceMs: 15000,
 });
 

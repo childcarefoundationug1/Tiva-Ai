@@ -86,7 +86,13 @@ test("ends speech after sustained silence", () => {
     }
   }
 
-  for (let index = 0; index < 14; index++) {
+  // A 500 ms natural pause must not end the user's turn.
+  for (let index = 0; index < 25; index++) {
+    assert.equal(vad.process(pcm(320, 0)).type, "speech");
+  }
+
+  // The endpoint is 850 ms: 42 frames are insufficient.
+  for (let index = 0; index < 17; index++) {
     assert.equal(vad.process(pcm(320, 0)).type, "speech");
   }
 

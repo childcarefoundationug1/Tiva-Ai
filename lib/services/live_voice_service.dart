@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -55,8 +56,16 @@ class LiveVoiceService {
 
   int _frameSequence = 0;
   int _activeResponseId = -1;
+  int _latestResponseId = -1;
+  final Set<int> _cancelledResponseIds = <int>{};
   int _activeSentenceIndex = -1;
   int _elapsedMs = 0;
+  int _playbackGeneration = 0;
+  Future<void> _playerStopFuture = Future<void>.value();
+
+  double _microphoneNoiseFloor = 120;
+  int _speechFrames = 0;
+  bool _localBargeInActive = false;
 
   Stopwatch? _captureClock;
   Timer? _progressTimer;
@@ -179,6 +188,8 @@ class LiveVoiceService {
         encoder: AudioEncoder.pcm16bits,
         sampleRate: _sampleRate,
         numChannels: _channels,
+        echoCancel: true,
+        noiseSuppress: true,
       ),
     );
 
@@ -208,8 +219,86 @@ class LiveVoiceService {
 
       _pendingPcm.add(remaining);
 
+      _detectLocalBargeIn(frame);
       _sendUplinkFrame(frame);
     }
+  }
+
+  void _detectLocalBargeIn(Uint8List pcm) {
+    if (!_playing || _localBargeInActive || pcm.length < 2) {
+      if (!_playing) {
+        _speechFrames = 0;
+      }
+      return;
+    }
+
+    final data = ByteData.sublistView(pcm);
+    var sumSquares = 0.0;
+    final samples = pcm.length ~/ 2;
+
+    for (var i = 0; i < samples; i++) {
+      final sample = data.getInt16(i * 2, Endian.little);
+      sumSquares += sample * sample;
+    }
+
+    final rms = math.sqrt(sumSquares / samples);
+
+    final threshold = _microphoneNoiseFloor * 3.5 > 900
+        ? _microphoneNoiseFloor * 3.5
+        : 900.0;
+
+    if (rms >= threshold) {
+      _speechFrames++;
+    } else {
+      _speechFrames = 0;
+
+      // Adapt the baseline only from quieter frames.
+      _microphoneNoiseFloor =
+          (_microphoneNoiseFloor * 0.95) + (rms * 0.05);
+    }
+
+    if (_speechFrames >= 4) {
+      _triggerLocalBargeIn();
+    }
+  }
+
+  void _triggerLocalBargeIn() {
+    if (!_playing || _localBargeInActive) return;
+
+    _localBargeInActive = true;
+    _speechFrames = 0;
+
+    final interruptedResponseId = _activeResponseId;
+    if (interruptedResponseId >= 0) {
+      _cancelledResponseIds.add(interruptedResponseId);
+      _expectedSentences.remove(interruptedResponseId);
+      _playedSentences.remove(interruptedResponseId);
+    }
+
+    final played = _activeResponseId >= 0 && _activeSentenceIndex >= 0
+        ? {
+            'sentence_idx': _activeSentenceIndex,
+            'sentence_played_ms': _elapsedMs,
+          }
+        : null;
+
+    // Stop local playback immediately, before waiting for the server.
+    _playing = false;
+    _playbackGeneration++;
+    _progressTimer?.cancel();
+    _progressTimer = null;
+
+    _playQueue.clear();
+    _audioBuffers.clear();
+
+    _playerStopFuture = _stopPlayerSafely();
+
+    _sendControl({
+      'type': 'barge_in',
+      if (played != null) 'played': played,
+    });
+
+    _emit('playback.interrupted');
   }
 
   void _sendUplinkFrame(Uint8List pcm) {
@@ -257,9 +346,11 @@ class LiveVoiceService {
 
       if (type == 'response.started') {
         final id = event['responseId'];
-        if (id is int) {
-          _activeResponseId = id;
+        if (id is int && id > _latestResponseId) {
+          _latestResponseId = id;
           _playedSentences[id] = 0;
+          _localBargeInActive = false;
+          _speechFrames = 0;
         }
       }
 
@@ -267,14 +358,36 @@ class LiveVoiceService {
         final id = event['responseId'];
         final count = event['sentences'];
 
-        if (id is int && count is int) {
+        if (id is int &&
+            count is int &&
+            id == _latestResponseId &&
+            !_cancelledResponseIds.contains(id)) {
           _expectedSentences[id] = count;
           _tryFinishResponse(id);
         }
       }
 
       if (type == 'response.cancelled') {
-        unawaited(_stopPlaybackForInterruption(sendProgress: false));
+        final id = event['responseId'];
+        if (id is int) {
+          _cancelledResponseIds.add(id);
+          _expectedSentences.remove(id);
+          _playedSentences.remove(id);
+          _audioBuffers.removeWhere(
+            (key, value) => key.startsWith('$id:'),
+          );
+          _playQueue.removeWhere(
+            (sentence) => sentence.responseId == id,
+          );
+        }
+        if (_playing && _activeResponseId == id) {
+          unawaited(
+            _stopPlaybackForInterruption(
+              sendProgress: false,
+              responseId: id,
+            ),
+          );
+        }
       }
 
       if (type == 'session.ready') {
@@ -301,6 +414,12 @@ class LiveVoiceService {
     final responseId = view.getUint32(2, Endian.big);
     final sentenceIndex = view.getUint16(6, Endian.big);
     final flags = view.getUint8(12);
+
+    // Reject late audio from cancelled or superseded responses.
+    if (responseId != _latestResponseId ||
+        _cancelledResponseIds.contains(responseId)) {
+      return;
+    }
 
     final payload = bytes.sublist(_downlinkHeaderBytes);
     final key = '$responseId:$sentenceIndex';
@@ -344,7 +463,35 @@ class LiveVoiceService {
   }
 
   Future<void> _playNextSentence() async {
-    if (_playing || _playQueue.isEmpty || !_connected) return;
+    if (_playing ||
+        _playQueue.isEmpty ||
+        !_connected ||
+        _muted ||
+        _localBargeInActive) {
+      return;
+    }
+
+    final playbackGeneration = _playbackGeneration;
+
+    // Never start new audio while an earlier player stop is pending.
+    await _playerStopFuture;
+
+    if (playbackGeneration != _playbackGeneration ||
+        _playing ||
+        !_connected ||
+        _muted ||
+        _localBargeInActive) {
+      return;
+    }
+
+    // Discard stale queue entries before starting playback.
+    _playQueue.removeWhere(
+      (item) =>
+          item.responseId != _latestResponseId ||
+          _cancelledResponseIds.contains(item.responseId),
+    );
+
+    if (_playQueue.isEmpty) return;
 
     final sentence = _playQueue.removeAt(0);
 
@@ -361,15 +508,23 @@ class LiveVoiceService {
     try {
       await _player.play(BytesSource(sentence.audio));
 
+      if (playbackGeneration != _playbackGeneration ||
+          sentence.responseId != _latestResponseId ||
+          _cancelledResponseIds.contains(sentence.responseId)) {
+        return;
+      }
+
       _progressTimer?.cancel();
       _progressTimer = Timer.periodic(
         const Duration(milliseconds: 250),
         (_) => _sendPlaybackProgress(),
       );
     } catch (error) {
-      _playing = false;
-      _emit('error', {'message': 'Could not play TIVA audio: $error'});
-      unawaited(_playNextSentence());
+      if (playbackGeneration == _playbackGeneration) {
+        _playing = false;
+        _emit('error', {'message': 'Could not play TIVA audio: $error'});
+        unawaited(_playNextSentence());
+      }
     }
   }
 
@@ -403,6 +558,11 @@ class LiveVoiceService {
   }
 
   void _tryFinishResponse(int responseId) {
+    if (responseId != _latestResponseId ||
+        _cancelledResponseIds.contains(responseId)) {
+      return;
+    }
+
     final expected = _expectedSentences[responseId];
     final played = _playedSentences[responseId] ?? 0;
 
@@ -437,20 +597,52 @@ class LiveVoiceService {
 
   Future<void> _stopPlaybackForInterruption({
     bool sendProgress = true,
+    int? responseId,
   }) async {
-    _progressTimer?.cancel();
-
-    if (_playing && sendProgress) {
-      _sendPlaybackProgress();
+    // A delayed cancellation must never stop a newer response.
+    if (responseId != null &&
+        (!_playing || _activeResponseId != responseId)) {
+      return;
     }
 
-    _playQueue.clear();
-    _audioBuffers.clear();
+    if (responseId == null || _activeResponseId == responseId) {
+      _progressTimer?.cancel();
+      _progressTimer = null;
 
-    await _player.stop();
+      if (_playing && sendProgress) {
+        _sendPlaybackProgress();
+      }
 
-    _playing = false;
+      _playing = false;
+      _playbackGeneration++;
+    }
+
+    if (responseId == null) {
+      _playQueue.clear();
+      _audioBuffers.clear();
+    } else {
+      _playQueue.removeWhere(
+        (item) => item.responseId == responseId,
+      );
+      _audioBuffers.removeWhere(
+        (key, value) => key.startsWith('$responseId:'),
+      );
+    }
+
+    _playerStopFuture = _stopPlayerSafely();
+    await _playerStopFuture;
+
     _emit('playback.interrupted');
+  }
+
+  Future<void> _stopPlayerSafely() async {
+    try {
+      await _player.stop();
+    } catch (error) {
+      _emit('error', {
+        'message': 'Could not stop interrupted TIVA audio: $error',
+      });
+    }
   }
 
   void _sendControl(Map<String, dynamic> message) {
@@ -516,6 +708,13 @@ class LiveVoiceService {
     _playQueue.clear();
     _expectedSentences.clear();
     _playedSentences.clear();
+    _cancelledResponseIds.clear();
+    _latestResponseId = -1;
+    _activeResponseId = -1;
+    _playbackGeneration++;
+    _speechFrames = 0;
+    _localBargeInActive = false;
+    _microphoneNoiseFloor = 120;
     _captureClock?.stop();
     _captureClock = null;
 

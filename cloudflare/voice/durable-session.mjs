@@ -112,6 +112,7 @@ export class TivaVoiceSession {
     this.messageChain = Promise.resolve();
     this.generationTask = null;
     this.generationController = null;
+    this.inputGeneration = 0;
     this.closed = false;
   }
 
@@ -427,6 +428,7 @@ export class TivaVoiceSession {
       }
 
       case "barge_in":
+        this.inputGeneration++;
         await this.interruptResponse(
           "user_interruption",
           message.played || null,
@@ -457,6 +459,8 @@ export class TivaVoiceSession {
   }
 
   async handleSpeechStart(result) {
+    this.inputGeneration++;
+
     if (this.core.active) {
       await this.interruptResponse("user_speech", null);
     }
@@ -498,13 +502,21 @@ export class TivaVoiceSession {
       reason: result.reason,
     });
 
+    // Capture the input generation so an interruption or newer speech
+    // turn can invalidate this transcription while Whisper is running.
+    const inputGeneration = this.inputGeneration;
+
     // Keep the WebSocket message queue free while Whisper and TIVA run.
-    // Incoming microphone frames must remain processable during playback.
-    void this.transcribeAndRespond(pcm);
+    void this.transcribeAndRespond(pcm, inputGeneration);
   }
 
-  async transcribeAndRespond(pcm) {
+  async transcribeAndRespond(pcm, inputGeneration = this.inputGeneration) {
+    const isCurrentInput = () =>
+      !this.closed && inputGeneration === this.inputGeneration;
+    if (!isCurrentInput()) return;
+
     if (!this.env.AI || typeof this.env.AI.run !== "function") {
+      if (!isCurrentInput()) return;
       this.sendJson("voice.error", {
         message: "Voice transcription is not configured.",
       });
@@ -526,11 +538,16 @@ export class TivaVoiceSession {
         },
       );
 
+      // Whisper may finish after a newer user turn or barge-in.
+      if (!isCurrentInput()) return;
+
       const text = String(
         transcription?.text ||
         transcription?.transcription ||
         "",
       ).trim();
+
+      if (!isCurrentInput()) return;
 
       if (!text) {
         this.sendJson("transcript.empty");
@@ -581,7 +598,7 @@ export class TivaVoiceSession {
         }
       });
     } catch (error) {
-      if (error?.name === "AbortError") return;
+      if (!isCurrentInput() || error?.name === "AbortError") return;
 
       console.error("TIVA VOICE TURN ERROR:", error);
 
@@ -766,17 +783,27 @@ export class TivaVoiceSession {
   }
 
   async interruptResponse(reason, played) {
+    // Invalidate pending transcription even when no response exists yet.
+    this.inputGeneration++;
+
     const active = this.core?.active;
-
-    if (!active) return;
-
     this.generationController?.abort();
 
-    const cancelled = this.core.cancelActive(
-      reason,
-      played,
-    );
+    if (!active) {
+      this.generationController = null;
+      this.generationTask = null;
+      if (
+        this.core &&
+        !this.core.closed &&
+        this.core.state !== "SESSION_ENDED" &&
+        this.core.state !== "LISTENING"
+      ) {
+        this.returnToListening();
+      }
+      return;
+    }
 
+    const cancelled = this.core.cancelActive(reason, played);
     this.generationController = null;
     this.generationTask = null;
 
@@ -817,6 +844,7 @@ export class TivaVoiceSession {
     this.closed = true;
     this.generationController?.abort();
 
+    this.inputGeneration++;
     this.generationController = null;
     this.generationTask = null;
 
