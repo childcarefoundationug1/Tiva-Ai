@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -12,7 +16,7 @@ class AuthScreen extends StatefulWidget {
 }
 
 class _AuthScreenState extends State<AuthScreen>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const Color _background = Color(0xFF020805);
   static const Color _surface = Color(0xFF0A1710);
   static const Color _neon = Color(0xFFB7FF35);
@@ -31,14 +35,21 @@ class _AuthScreenState extends State<AuthScreen>
   final _confirmPassword = TextEditingController();
 
   late final AnimationController _lampAnimation;
+  late final AnimationController _chainReturnAnimation;
+  late final AnimationController _dustAnimation;
+  final AudioPlayer _lampAudioPlayer = AudioPlayer();
 
+  double _chainPull = 0;
+  static const double _chainTriggerDistance = 22;
+
+  // Original Lamplight sequence: OFF, amber, cyan, pink, green, cool white.
   final List<Color> _lampColors = const [
-    Color(0xFFFFC46B),
-    Color(0xFF66E6FF),
-    Color(0xFFFF80C8),
-    Color(0xFFB7FF35),
-    Color(0xFFFFFFFF),
     Color(0xFF26352B),
+    Color(0xFFFFC46B),
+    Color(0xFF18C9DE),
+    Color(0xFFFF3D7F),
+    Color(0xFF1FCF6A),
+    Color(0xFFC8D4FF),
   ];
 
   int _lampIndex = 0;
@@ -62,15 +73,28 @@ class _AuthScreenState extends State<AuthScreen>
       duration: const Duration(milliseconds: 2200),
     )..repeat(reverse: true);
 
+    _chainReturnAnimation = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 420),
+    );
+
+    _dustAnimation = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 9),
+    )..repeat();
+
     _loadRememberedAccount();
   }
 
   @override
   void dispose() {
     _lampAnimation.dispose();
+    _chainReturnAnimation.dispose();
+    _dustAnimation.dispose();
     _email.dispose();
     _password.dispose();
     _confirmPassword.dispose();
+    unawaited(_lampAudioPlayer.dispose());
     super.dispose();
   }
 
@@ -88,10 +112,81 @@ class _AuthScreenState extends State<AuthScreen>
     });
   }
 
+
+  Uint8List _createLampSound(bool turningOn) {
+    const sampleRate = 22050;
+    final duration = turningOn ? 0.40 : 0.06;
+    final sampleCount = (sampleRate * duration).round();
+    final data = ByteData(44 + sampleCount * 2);
+
+    void writeText(int offset, String value) {
+      for (var i = 0; i < value.length; i++) {
+        data.setUint8(offset + i, value.codeUnitAt(i));
+      }
+    }
+
+    writeText(0, 'RIFF');
+    data.setUint32(4, 36 + sampleCount * 2, Endian.little);
+    writeText(8, 'WAVE');
+    writeText(12, 'fmt ');
+    data.setUint32(16, 16, Endian.little);
+    data.setUint16(20, 1, Endian.little);
+    data.setUint16(22, 1, Endian.little);
+    data.setUint32(24, sampleRate, Endian.little);
+    data.setUint32(28, sampleRate * 2, Endian.little);
+    data.setUint16(32, 2, Endian.little);
+    data.setUint16(34, 16, Endian.little);
+    writeText(36, 'data');
+    data.setUint32(40, sampleCount * 2, Endian.little);
+
+    for (var i = 0; i < sampleCount; i++) {
+      final t = i / sampleRate;
+
+      // Short electrical click with a descending frequency.
+      final clickDuration = 0.05;
+      var click = 0.0;
+      if (t < clickDuration) {
+        final progress = t / clickDuration;
+        final frequency = 1400 * math.pow(380 / 1400, progress);
+        final envelope = math.exp(-progress * 7);
+        click = math.sin(2 * math.pi * frequency * t) *
+            envelope * 0.22;
+      }
+
+      // Quiet 120 Hz hum, only when switching the lamp on.
+      var hum = 0.0;
+      if (turningOn && t >= 0.05 && t < 0.38) {
+        final progress = (t - 0.05) / 0.33;
+        final envelope = progress < 0.25
+            ? progress / 0.25
+            : math.exp(-(progress - 0.25) * 5);
+        hum = math.sin(2 * math.pi * 120 * (t - 0.05)) *
+            envelope * 0.045;
+      }
+
+      final sample = ((click + hum).clamp(-1.0, 1.0) * 32767).round();
+      data.setInt16(44 + i * 2, sample, Endian.little);
+    }
+
+    return data.buffer.asUint8List();
+  }
+
+  Future<void> _playLampSound(bool turningOn) async {
+    try {
+      await _lampAudioPlayer.play(
+        BytesSource(_createLampSound(turningOn)),
+      );
+    } catch (_) {
+      // Sound must never interrupt the authentication experience.
+    }
+  }
+
   void _cycleLamp() {
+    final nextIndex = (_lampIndex + 1) % _lampColors.length;
     setState(() {
-      _lampIndex = (_lampIndex + 1) % _lampColors.length;
+      _lampIndex = nextIndex;
     });
+    unawaited(_playLampSound(nextIndex != 0));
   }
 
   Future<void> _saveRememberedAccount() async {
@@ -254,39 +349,6 @@ class _AuthScreenState extends State<AuthScreen>
     }
   }
 
-  Future<void> _signInWithApple() async {
-    if (_loading) return;
-
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-
-    try {
-      final provider = AppleAuthProvider()
-        ..addScope('email')
-        ..addScope('name');
-
-      await FirebaseAuth.instance.signInWithProvider(provider);
-    } on FirebaseAuthException catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = e.code == 'operation-not-allowed'
-              ? 'Apple sign-in is not enabled in Firebase yet.'
-              : _messageFor(e.code);
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _error = 'Apple sign-in failed. Check your provider configuration.';
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
   void _changeMode(bool registering) {
     if (_loading) return;
 
@@ -338,42 +400,86 @@ class _AuthScreenState extends State<AuthScreen>
             center: const Alignment(0, -0.5),
             radius: 1.2,
             colors: [
-              _lampColor.withValues(alpha: _lampIndex == 5 ? 0.015 : 0.12),
+              _lampColor.withValues(alpha: _lampIndex == 0 ? 0.015 : 0.12),
               _background,
             ],
           ),
         ),
         child: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 22,
-                vertical: 24,
-              ),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 470),
-                child: Column(
-                  children: [
-                    _buildBrand(),
-                    const SizedBox(height: 8),
-                    _buildLamp(),
-                    const SizedBox(height: 12),
-                    _buildLoginPanel(),
-                    const SizedBox(height: 24),
-                    const Text(
-                      'TIVA AI  •  YOUR AI COMPANION',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: _muted,
-                        fontSize: 10,
-                        letterSpacing: 2,
-                        fontWeight: FontWeight.w600,
-                      ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isWide = constraints.maxWidth >= 760;
+              final lampOff = _lampIndex == 0;
+
+              final loginPanel = AnimatedOpacity(
+                opacity: lampOff ? 0 : 1,
+                duration: const Duration(milliseconds: 600),
+                curve: Curves.easeInOut,
+                child: AnimatedSlide(
+                  offset: lampOff ? const Offset(0, 0.06) : Offset.zero,
+                  duration: const Duration(milliseconds: 600),
+                  curve: Curves.easeOutCubic,
+                  child: AnimatedScale(
+                    scale: lampOff ? 0.96 : 1,
+                    duration: const Duration(milliseconds: 600),
+                    curve: Curves.easeOutCubic,
+                    child: IgnorePointer(
+                      ignoring: lampOff,
+                      child: _buildLoginPanel(),
                     ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
+              );
+
+              return SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 22,
+                  vertical: 24,
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: isWide ? 1000 : 470,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _buildBrand(),
+                        SizedBox(height: isWide ? 30 : 8),
+                        if (isWide)
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              SizedBox(
+                                width: 300,
+                                child: Center(child: _buildLamp()),
+                              ),
+                              const SizedBox(width: 36),
+                              Expanded(child: loginPanel),
+                            ],
+                          )
+                        else ...[
+                          _buildLamp(),
+                          const SizedBox(height: 12),
+                          loginPanel,
+                        ],
+                        const SizedBox(height: 24),
+                        const Text(
+                          'TIVA AI  •  YOUR AI COMPANION',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: _muted,
+                            fontSize: 10,
+                            letterSpacing: 2,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ),
@@ -409,58 +515,106 @@ class _AuthScreenState extends State<AuthScreen>
   }
 
   Widget _buildLamp() {
-    return GestureDetector(
-      onTap: _cycleLamp,
-      child: SizedBox(
-        width: 220,
-        height: 190,
-        child: AnimatedBuilder(
-          animation: _lampAnimation,
-          builder: (context, child) {
-            final glow = 0.65 + (_lampAnimation.value * 0.35);
+    return SizedBox(
+      width: 220,
+      height: 330,
+      child: AnimatedBuilder(
+        animation: Listenable.merge([
+          _lampAnimation,
+          _chainReturnAnimation,
+          _dustAnimation,
+        ]),
+        builder: (context, child) {
+          final glow = 0.65 + (_lampAnimation.value * 0.35);
+          final returnProgress =
+              Curves.elasticOut.transform(_chainReturnAnimation.value);
+          final visiblePull = _chainPull * (1 - returnProgress);
 
-            return Stack(
-              alignment: Alignment.center,
-              children: [
-                Container(
-                  width: 160,
-                  height: 125,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: _lampColor.withValues(
-                          alpha: glow * (_lampIndex == 5 ? 0.015 : 0.19),
-                        ),
-                        blurRadius: 65,
-                        spreadRadius: 15,
+          return Stack(
+            alignment: Alignment.center,
+            children: [
+              Container(
+                width: 160,
+                height: 125,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  boxShadow: [
+                    BoxShadow(
+                      color: _lampColor.withValues(
+                        alpha: glow * (_lampIndex == 0 ? 0.015 : 0.19),
                       ),
-                    ],
-                  ),
-                ),
-                CustomPaint(
-                  size: const Size(190, 175),
-                  painter: _LampPainter(
-                    light: _lampColor,
-                    glow: glow,
-                    isOff: _lampIndex == 5,
-                  ),
-                ),
-                Positioned(
-                  bottom: 1,
-                  child: Text(
-                    'TAP THE LAMP TO CHANGE ITS LIGHT',
-                    style: TextStyle(
-                      color: _muted.withValues(alpha: 0.8),
-                      fontSize: 8,
-                      letterSpacing: 1.5,
+                      blurRadius: 65,
+                      spreadRadius: 15,
                     ),
+                  ],
+                ),
+              ),
+              CustomPaint(
+                size: const Size(190, 292),
+                painter: _LampPainter(
+                  light: _lampColor,
+                  glow: glow,
+                  isOff: _lampIndex == 0,
+                  chainPull: visiblePull,
+                ),
+              ),
+              CustomPaint(
+                size: const Size(190, 292),
+                painter: _DustPainter(
+                  light: _lampColor,
+                  progress: _dustAnimation.value,
+                  isOff: _lampIndex == 0,
+                ),
+              ),
+
+              // Only this area operates the lamp switch.
+              Positioned(
+                left: 95,
+                top: 150,
+                width: 55,
+                height: 65,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _cycleLamp,
+                  onPanStart: (_) {
+                    _chainReturnAnimation.stop();
+                    setState(() {
+                      _chainPull = 0;
+                    });
+                  },
+                  onPanUpdate: (details) {
+                    setState(() {
+                      _chainPull = (_chainPull + details.delta.dy)
+                          .clamp(0.0, 48.0)
+                          .toDouble();
+                    });
+                  },
+                  onPanEnd: (_) {
+                    final pulled = _chainPull >= _chainTriggerDistance;
+
+                    if (pulled) {
+                      _cycleLamp();
+                    }
+
+                    _chainReturnAnimation.forward(from: 0);
+                  },
+                ),
+              ),
+
+              Positioned(
+                bottom: 1,
+                child: Text(
+                  'PULL THE CHAIN TO CHANGE THE LIGHT',
+                  style: TextStyle(
+                    color: _muted.withValues(alpha: 0.8),
+                    fontSize: 8,
+                    letterSpacing: 1.2,
                   ),
                 ),
-              ],
-            );
-          },
-        ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -793,14 +947,6 @@ class _AuthScreenState extends State<AuthScreen>
             onPressed: _signInWithGoogle,
           ),
         ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _socialButton(
-            label: 'Apple',
-            icon: Icons.apple,
-            onPressed: _signInWithApple,
-          ),
-        ),
       ],
     );
   }
@@ -826,108 +972,412 @@ class _AuthScreenState extends State<AuthScreen>
   }
 }
 
+
+class _DustPainter extends CustomPainter {
+  const _DustPainter({
+    required this.light,
+    required this.progress,
+    required this.isOff,
+  });
+
+  final Color light;
+  final double progress;
+  final bool isOff;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (isOff) return;
+
+    canvas.save();
+    canvas.scale(size.width / 190);
+
+    for (int i = 0; i < 46; i++) {
+      final seed = (i * 37) % 101 / 101.0;
+      final phase = (i * 61 % 97) / 97.0;
+
+      final travel = (progress + phase) % 1.0;
+      final y = 96.0 + seed * 48.0 - travel * 5.0;
+
+      final beamWidth = 40.0 + ((y - 91.0) / 57.0) * 70.0;
+      final centerX = 96.0;
+      final x = centerX +
+          (seed - 0.5) * beamWidth +
+          math.sin((progress * 2 + phase) * math.pi * 2) * 2.5;
+
+      final shimmer = 0.25 + 0.65 *
+          (0.5 + 0.5 *
+              math.sin((progress + phase) * math.pi * 2));
+
+      final radius = 0.45 + (i % 4) * 0.28;
+
+      canvas.drawCircle(
+        Offset(x, y),
+        radius,
+        Paint()
+          ..color = light.withValues(alpha: shimmer * 0.72)
+          ..maskFilter = MaskFilter.blur(
+            BlurStyle.normal,
+            radius * 1.4,
+          ),
+      );
+    }
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _DustPainter oldDelegate) {
+    return oldDelegate.light != light ||
+        oldDelegate.progress != progress ||
+        oldDelegate.isOff != isOff;
+  }
+}
+
+
 class _LampPainter extends CustomPainter {
   const _LampPainter({
     required this.light,
     required this.glow,
     required this.isOff,
+    required this.chainPull,
   });
 
   final Color light;
   final double glow;
   final bool isOff;
+  final double chainPull;
+
+  static const Color _metalDark = Color(0xFF202722);
+  static const Color _metalMid = Color(0xFF59635D);
+  static const Color _metalLight = Color(0xFF9BA39B);
+  static const Color _gold = Color(0xFFC69A55);
+  static const Color _goldLight = Color(0xFFE4C17F);
 
   @override
   void paint(Canvas canvas, Size size) {
-    final scale = size.width / 190;
+    const scale = 190.0 / 260.0;
+    final pull = chainPull / scale;
 
     canvas.save();
     canvas.scale(scale);
 
-    final metal = Paint()
-      ..color = const Color(0xFF68746D)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 6
-      ..strokeCap = StrokeCap.round;
-
-    final darkMetal = Paint()
-      ..color = const Color(0xFF29372E)
-      ..style = PaintingStyle.fill;
-
-    final base = RRect.fromRectAndRadius(
-      const Rect.fromLTWH(65, 155, 65, 10),
-      const Radius.circular(5),
-    );
-
-    canvas.drawRRect(base, darkMetal);
-
-    final stand = Path()
-      ..moveTo(96, 155)
-      ..lineTo(96, 128)
-      ..lineTo(80, 105)
-      ..lineTo(96, 78);
-
-    canvas.drawPath(stand, metal);
-
-    final joint = Paint()..color = const Color(0xFF85938A);
-    canvas.drawCircle(const Offset(96, 105), 5, joint);
-
-    final shade = Path()
-      ..moveTo(54, 53)
-      ..quadraticBezierTo(96, 38, 138, 53)
-      ..lineTo(119, 88)
-      ..quadraticBezierTo(96, 96, 73, 88)
-      ..close();
-
-    final shadePaint = Paint()
-      ..shader = const LinearGradient(
-        colors: [
-          Color(0xFF87938A),
-          Color(0xFF35443A),
-          Color(0xFF1D2B22),
-        ],
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-      ).createShader(const Rect.fromLTWH(54, 38, 84, 58));
-
-    canvas.drawPath(shade, shadePaint);
-
-    final bulb = Paint()
-      ..color = isOff ? const Color(0xFF526056) : light
-      ..maskFilter = isOff ? null : MaskFilter.blur(BlurStyle.normal, 13 * glow);
-
-    canvas.drawCircle(const Offset(96, 89), 8, bulb);
-
+    // Light cone behind the lamp.
     if (!isOff) {
-      final lightBeam = Path()
-        ..moveTo(76, 91)
-        ..lineTo(116, 91)
-        ..lineTo(151, 148)
-        ..lineTo(41, 148)
+      final beam = Path()
+        ..moveTo(112, 138)
+        ..lineTo(226, 118)
+        ..lineTo(380, 420)
+        ..lineTo(70, 420)
         ..close();
 
       canvas.drawPath(
-        lightBeam,
+        beam,
         Paint()
-          ..color = light.withValues(alpha: 0.045 * glow)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              light.withValues(alpha: 0.13 * glow),
+              light.withValues(alpha: 0.045 * glow),
+              light.withValues(alpha: 0.008),
+            ],
+          ).createShader(const Rect.fromLTWH(55, 120, 330, 300)),
       );
     }
 
-    final chainPaint = Paint()
-      ..color = const Color(0xFFADB8AF)
-      ..strokeWidth = 1.5;
+    // Ground shadow.
+    canvas.drawOval(
+      const Rect.fromCenter(
+        center: Offset(100, 378),
+        width: 132,
+        height: 22,
+      ),
+      Paint()..color = Colors.black.withValues(alpha: 0.45),
+    );
+
+    // Heavy circular base.
+    canvas.drawOval(
+      const Rect.fromCenter(
+        center: Offset(100, 369),
+        width: 116,
+        height: 20,
+      ),
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [
+            Color(0xFF89928B),
+            Color(0xFF343C36),
+            Color(0xFF171D19),
+          ],
+        ).createShader(const Rect.fromLTWH(42, 358, 116, 22)),
+    );
+
+    canvas.drawOval(
+      const Rect.fromCenter(
+        center: Offset(100, 366),
+        width: 116,
+        height: 18,
+      ),
+      Paint()..color = const Color(0xFF68736B),
+    );
+
+    canvas.drawOval(
+      const Rect.fromCenter(
+        center: Offset(100, 364),
+        width: 104,
+        height: 13,
+      ),
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [
+            Color(0xFF9AA39A),
+            Color(0xFF48534A),
+            Color(0xFF222A24),
+          ],
+        ).createShader(const Rect.fromLTWH(48, 357, 104, 14)),
+    );
+
+    // Main articulated arms.
+    final armShadow = Paint()
+      ..color = _metalDark
+      ..strokeWidth = 12
+      ..strokeCap = StrokeCap.round;
+
+    final armHighlight = Paint()
+      ..color = _metalMid
+      ..strokeWidth = 6
+      ..strokeCap = StrokeCap.round;
 
     canvas.drawLine(
-      const Offset(119, 78),
-      const Offset(132, 116),
-      chainPaint,
+      const Offset(100, 358),
+      const Offset(60, 244),
+      armShadow,
+    );
+
+    canvas.drawLine(
+      const Offset(60, 244),
+      const Offset(118, 140),
+      armShadow,
+    );
+
+    canvas.drawLine(
+      const Offset(100, 358),
+      const Offset(60, 244),
+      armHighlight,
+    );
+
+    canvas.drawLine(
+      const Offset(60, 244),
+      const Offset(118, 140),
+      armHighlight,
+    );
+
+    // Metal highlights on the arms.
+    final fineHighlight = Paint()
+      ..color = const Color(0xFFB1BAB1).withValues(alpha: 0.45)
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round;
+
+    canvas.drawLine(
+      const Offset(97, 350),
+      const Offset(61, 247),
+      fineHighlight,
+    );
+
+    canvas.drawLine(
+      const Offset(62, 239),
+      const Offset(116, 143),
+      fineHighlight,
+    );
+
+    // Gold articulated joints.
+    for (final point in const [
+      Offset(100, 358),
+      Offset(60, 244),
+      Offset(118, 140),
+    ]) {
+      canvas.drawCircle(
+        point,
+        10,
+        Paint()..color = const Color(0xFF171D19),
+      );
+
+      canvas.drawCircle(
+        point,
+        8,
+        Paint()
+          ..shader = const RadialGradient(
+            colors: [
+              _goldLight,
+              _gold,
+              Color(0xFF76502B),
+            ],
+          ).createShader(
+            Rect.fromCircle(center: point, radius: 8),
+          ),
+      );
+
+      canvas.drawCircle(
+        point,
+        3,
+        Paint()..color = const Color(0xFF33291D),
+      );
+    }
+
+    // Shade: rotated around its upper mounting point.
+    canvas.save();
+    canvas.translate(160, 110);
+    canvas.rotate(10 * math.pi / 180);
+    canvas.translate(-160, -110);
+
+    final shade = Path()
+      ..moveTo(96, 124)
+      ..cubicTo(96, 62, 122, 36, 160, 36)
+      ..cubicTo(198, 36, 224, 62, 224, 124)
+      ..close();
+
+    canvas.drawPath(
+      shade,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFF89948A),
+            Color(0xFF48544B),
+            Color(0xFF202A23),
+          ],
+        ).createShader(const Rect.fromLTWH(96, 36, 128, 88)),
+    );
+
+    // Interior of the shade.
+    final interior = Path()
+      ..moveTo(105, 119)
+      ..quadraticBezierTo(160, 107, 215, 119)
+      ..lineTo(204, 125)
+      ..quadraticBezierTo(160, 117, 116, 125)
+      ..close();
+
+    canvas.drawPath(
+      interior,
+      Paint()
+        ..color = isOff
+            ? const Color(0xFF111914)
+            : light.withValues(alpha: 0.65 * glow),
+    );
+
+    // Gold edge around the shade.
+    canvas.drawOval(
+      const Rect.fromCenter(
+        center: Offset(160, 124),
+        width: 128,
+        height: 26,
+      ),
+      Paint()
+        ..color = _gold
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3,
+    );
+
+    canvas.drawOval(
+      const Rect.fromCenter(
+        center: Offset(160, 123),
+        width: 125,
+        height: 23,
+      ),
+      Paint()
+        ..color = _goldLight.withValues(alpha: 0.65)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.9,
+    );
+
+    // Bulb and its illumination.
+    if (!isOff) {
+      canvas.drawCircle(
+        const Offset(160, 116),
+        24,
+        Paint()
+          ..color = light.withValues(alpha: 0.5 * glow)
+          ..maskFilter = MaskFilter.blur(
+            BlurStyle.normal,
+            17 * glow,
+          ),
+      );
+    }
+
+    canvas.drawCircle(
+      const Offset(160, 116),
+      10,
+      Paint()
+        ..color = isOff
+            ? const Color(0xFF667168)
+            : light.withValues(alpha: 0.95),
     );
 
     canvas.drawCircle(
-      const Offset(132, 119),
-      3.2,
-      Paint()..color = light,
+      const Offset(157, 113),
+      3,
+      Paint()..color = Colors.white.withValues(
+        alpha: isOff ? 0.12 : 0.75,
+      ),
+    );
+
+    canvas.restore();
+
+    // Chain and pull knob.
+    final chainStart = const Offset(156, 128);
+    final chainEnd = Offset(156, 226 + pull);
+
+    final chainPaint = Paint()
+      ..color = _goldLight
+      ..strokeWidth = 2
+      ..style = PaintingStyle.stroke;
+
+    // Small separated chain links.
+    final chainLength = chainEnd.dy - chainStart.dy;
+    for (double y = 0; y < chainLength; y += 9) {
+      final progress = y / chainLength;
+      final nextY = math.min(y + 5, chainLength).toDouble();
+      canvas.drawLine(
+        Offset(
+          chainStart.dx + math.sin(progress * 12) * 1.2,
+          chainStart.dy + y,
+        ),
+        Offset(
+          chainStart.dx + math.sin((nextY / chainLength) * 12) * 1.2,
+          chainStart.dy + nextY,
+        ),
+        chainPaint,
+      );
+    }
+
+    final knob = Offset(156, 232 + pull);
+
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: knob,
+        width: 12,
+        height: 18,
+      ),
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [
+            _goldLight,
+            _gold,
+            Color(0xFF80572F),
+          ],
+        ).createShader(
+          Rect.fromCenter(center: knob, width: 12, height: 18),
+        ),
+    );
+
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: knob.translate(-2, -3),
+        width: 3,
+        height: 7,
+      ),
+      Paint()..color = Colors.white.withValues(alpha: 0.35),
     );
 
     canvas.restore();
@@ -937,6 +1387,7 @@ class _LampPainter extends CustomPainter {
   bool shouldRepaint(covariant _LampPainter oldDelegate) {
     return oldDelegate.light != light ||
         oldDelegate.glow != glow ||
-        oldDelegate.isOff != isOff;
+        oldDelegate.isOff != isOff ||
+        oldDelegate.chainPull != chainPull;
   }
 }
