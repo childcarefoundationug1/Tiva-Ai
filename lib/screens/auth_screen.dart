@@ -1087,7 +1087,7 @@ class _LampPainter extends CustomPainter {
 
     // Ground shadow.
     canvas.drawOval(
-      const Rect.fromCenter(
+      Rect.fromCenter(
         center: Offset(100, 378),
         width: 132,
         height: 22,
@@ -1097,7 +1097,7 @@ class _LampPainter extends CustomPainter {
 
     // Heavy circular base.
     canvas.drawOval(
-      const Rect.fromCenter(
+      Rect.fromCenter(
         center: Offset(100, 369),
         width: 116,
         height: 20,
@@ -1113,7 +1113,7 @@ class _LampPainter extends CustomPainter {
     );
 
     canvas.drawOval(
-      const Rect.fromCenter(
+      Rect.fromCenter(
         center: Offset(100, 366),
         width: 116,
         height: 18,
@@ -1122,7 +1122,7 @@ class _LampPainter extends CustomPainter {
     );
 
     canvas.drawOval(
-      const Rect.fromCenter(
+      Rect.fromCenter(
         center: Offset(100, 364),
         width: 104,
         height: 13,
@@ -1268,7 +1268,7 @@ class _LampPainter extends CustomPainter {
 
     // Gold edge around the shade.
     canvas.drawOval(
-      const Rect.fromCenter(
+      Rect.fromCenter(
         center: Offset(160, 124),
         width: 128,
         height: 26,
@@ -1280,7 +1280,7 @@ class _LampPainter extends CustomPainter {
     );
 
     canvas.drawOval(
-      const Rect.fromCenter(
+      Rect.fromCenter(
         center: Offset(160, 123),
         width: 125,
         height: 23,
