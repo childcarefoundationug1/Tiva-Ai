@@ -1049,7 +1049,6 @@ class _LampPainter extends CustomPainter {
 
   static const Color _metalDark = Color(0xFF202722);
   static const Color _metalMid = Color(0xFF59635D);
-  static const Color _metalLight = Color(0xFF9BA39B);
   static const Color _gold = Color(0xFFC69A55);
   static const Color _goldLight = Color(0xFFE4C17F);
 
