@@ -988,6 +988,7 @@ async function synthesizeTtsResponse(request, env) {
   if (auth.response) return auth.response;
 
   const contentLength = Number(request.headers.get("Content-Length") || 0);
+
   if (contentLength > 20000) {
     return jsonResponse({
       success: false,
@@ -996,6 +997,7 @@ async function synthesizeTtsResponse(request, env) {
   }
 
   let body;
+
   try {
     body = await request.json();
   } catch {
@@ -1028,42 +1030,97 @@ async function synthesizeTtsResponse(request, env) {
     }, 413);
   }
 
-  const chunks = [];
-  let totalBytes = 0;
   const maxAudioBytes = 5 * 1024 * 1024;
+  const synthesisAbort = new AbortController();
+
+  let totalBytes = 0;
+  let firstChunkReceived = false;
+  let streamController;
+
+  let resolveFirstChunk;
+  let rejectFirstChunk;
+
+  const firstChunk = new Promise((resolve, reject) => {
+    resolveFirstChunk = resolve;
+    rejectFirstChunk = reject;
+  });
+
+  const abortSynthesis = () => synthesisAbort.abort();
+
+  if (request.signal.aborted) {
+    abortSynthesis();
+  } else {
+    request.signal.addEventListener("abort", abortSynthesis, {
+      once: true
+    });
+  }
+
+  const audioStream = new ReadableStream({
+    start(controller) {
+      streamController = controller;
+    },
+
+    cancel() {
+      abortSynthesis();
+    }
+  });
+
+  const generation = (async () => {
+    try {
+      await synthesizeEdgeTts(text, {
+        signal: synthesisAbort.signal,
+        timeoutMs: 30000,
+
+        onAudio(chunk) {
+          if (!(chunk instanceof Uint8Array)) {
+            chunk = new Uint8Array(chunk);
+          }
+
+          if (synthesisAbort.signal.aborted) {
+            throw new DOMException("Speech cancelled.", "AbortError");
+          }
+
+          totalBytes += chunk.byteLength;
+
+          if (totalBytes > maxAudioBytes) {
+            throw new Error(
+              "Generated speech exceeds the audio size limit."
+            );
+          }
+
+          streamController.enqueue(chunk);
+
+          if (!firstChunkReceived) {
+            firstChunkReceived = true;
+            resolveFirstChunk();
+          }
+        }
+      });
+
+      if (totalBytes === 0) {
+        throw new Error("Edge TTS returned no audio.");
+      }
+
+      streamController.close();
+    } catch (error) {
+      if (!firstChunkReceived) {
+        rejectFirstChunk(error);
+      }
+
+      try {
+        streamController.error(error);
+      } catch {
+        // The response stream may already have been cancelled.
+      }
+    } finally {
+      request.signal.removeEventListener("abort", abortSynthesis);
+    }
+  })();
 
   try {
-    await synthesizeEdgeTts(text, {
-      signal: request.signal,
-      timeoutMs: 30000,
-      onAudio(chunk) {
-        if (!(chunk instanceof Uint8Array)) {
-          chunk = new Uint8Array(chunk);
-        }
+    await firstChunk;
 
-        totalBytes += chunk.byteLength;
-
-        if (totalBytes > maxAudioBytes) {
-          throw new Error("Generated speech exceeds the audio size limit.");
-        }
-
-        chunks.push(chunk);
-      }
-    });
-
-    if (totalBytes === 0) {
-      throw new Error("Edge TTS returned no audio.");
-    }
-
-    const audio = new Uint8Array(totalBytes);
-    let offset = 0;
-
-    for (const chunk of chunks) {
-      audio.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-
-    return new Response(audio, {
+    return new Response(audioStream, {
       status: 200,
       headers: {
         "Content-Type": "audio/mpeg",
@@ -1073,6 +1130,8 @@ async function synthesizeTtsResponse(request, env) {
       }
     });
   } catch (error) {
+    await generation;
+
     if (request.signal.aborted) {
       return jsonResponse({
         success: false,
@@ -1088,7 +1147,6 @@ async function synthesizeTtsResponse(request, env) {
     }, 502);
   }
 }
-
 
 async function createVoiceSession(request, env) {
   const auth = await authenticateAndRateLimit(request, env);
@@ -1131,6 +1189,13 @@ async function createVoiceSession(request, env) {
     );
 
     if (!response.ok) {
+      const diagnosticBody = await response.text();
+      console.error(
+        "TIVA VOICE TICKET REQUEST FAILED:",
+        response.status,
+        diagnosticBody.slice(0, 500)
+      );
+
       return jsonResponse({
         success: false,
         error: "Could not create a Live Voice session."

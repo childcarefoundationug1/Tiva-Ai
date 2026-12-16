@@ -1047,12 +1047,23 @@ test("TTS endpoint hides Edge TTS provider failures", async () => {
 });
 
 
-test("TTS endpoint returns Edge TTS MP3 audio using en-US-AriaNeural", async () => {
-  const expectedAudio = Uint8Array.from([
-    0x49, 0x44, 0x33, 0x04, 0x05, 0x06, 0x07, 0x08
+test("TTS endpoint streams Edge TTS MP3 audio progressively using en-US-AriaNeural", async () => {
+  const firstAudio = Uint8Array.from([
+    0x49, 0x44, 0x33, 0x04
+  ]);
+
+  const secondAudio = Uint8Array.from([
+    0x05, 0x06, 0x07, 0x08
+  ]);
+
+  const expectedAudio = new Uint8Array([
+    ...firstAudio,
+    ...secondAudio
   ]);
 
   const sentMessages = [];
+  let turnEnded = false;
+  let secondChunkSent = false;
 
   class MockWebSocket extends EventTarget {
     readyState = 1;
@@ -1074,22 +1085,39 @@ test("TTS endpoint returns Edge TTS MP3 audio using en-US-AriaNeural", async () 
           data: "Path:response\r\n\r\n"
         }));
 
-        const frameHeader = new TextEncoder().encode("Path:audio\r\n");
-        const frame = new Uint8Array(
-          2 + frameHeader.length + expectedAudio.length
-        );
+        const sendAudioFrame = audio => {
+          const frameHeader = new TextEncoder().encode("Path:audio\r\n");
+          const frame = new Uint8Array(
+            2 + frameHeader.length + audio.length
+          );
 
-        new DataView(frame.buffer).setUint16(0, frameHeader.length, false);
-        frame.set(frameHeader, 2);
-        frame.set(expectedAudio, 2 + frameHeader.length);
+          new DataView(frame.buffer).setUint16(
+            0,
+            frameHeader.length,
+            false
+          );
 
-        this.dispatchEvent(new MessageEvent("message", {
-          data: frame.buffer
-        }));
+          frame.set(frameHeader, 2);
+          frame.set(audio, 2 + frameHeader.length);
 
-        this.dispatchEvent(new MessageEvent("message", {
-          data: "Path:turn.end\r\n\r\n"
-        }));
+          this.dispatchEvent(new MessageEvent("message", {
+            data: frame.buffer
+          }));
+        };
+
+        // First chunk must make the HTTP response available.
+        sendAudioFrame(firstAudio);
+
+        // Deliberately delay the remaining audio.
+        setTimeout(() => {
+          secondChunkSent = true;
+          sendAudioFrame(secondAudio);
+
+          turnEnded = true;
+          this.dispatchEvent(new MessageEvent("message", {
+            data: "Path:turn.end\r\n\r\n"
+          }));
+        }, 50);
       }, 0);
     }
 
@@ -1140,7 +1168,42 @@ test("TTS endpoint returns Edge TTS MP3 audio using en-US-AriaNeural", async () 
     "no-store"
   );
 
-  const actualAudio = new Uint8Array(await response.arrayBuffer());
+  // The HTTP response must exist before Edge TTS finishes its turn.
+  assert.equal(turnEnded, false);
+  assert.equal(secondChunkSent, false);
+
+  const reader = response.body.getReader();
+
+  const firstResult = await reader.read();
+
+  assert.equal(firstResult.done, false);
+  assert.deepEqual(
+    new Uint8Array(firstResult.value),
+    firstAudio
+  );
+
+  // The first chunk must arrive while the second is still pending.
+  assert.equal(turnEnded, false);
+  assert.equal(secondChunkSent, false);
+
+  const secondResult = await reader.read();
+
+  assert.equal(secondResult.done, false);
+  assert.deepEqual(
+    new Uint8Array(secondResult.value),
+    secondAudio
+  );
+
+  const finalResult = await reader.read();
+
+  assert.equal(finalResult.done, true);
+  assert.equal(turnEnded, true);
+  assert.equal(secondChunkSent, true);
+
+  const actualAudio = new Uint8Array([
+    ...firstResult.value,
+    ...secondResult.value
+  ]);
 
   assert.deepEqual(actualAudio, expectedAudio);
   assert.equal(sentMessages.length, 2);

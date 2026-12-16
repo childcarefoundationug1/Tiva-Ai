@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:audioplayers/audioplayers.dart';
+import 'package:just_audio/just_audio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:speech_to_text/speech_to_text.dart';
@@ -97,6 +97,7 @@ class VoiceService {
     final generation = ++_speechGeneration;
     final abort = Completer<void>();
     _speechAbort = abort;
+    var playbackCompleted = false;
 
     try {
       final user = FirebaseAuth.instance.currentUser;
@@ -127,13 +128,13 @@ class VoiceService {
           .send(request)
           .timeout(const Duration(seconds: 40));
 
-      final responseBytes = await streamed.stream
-          .toBytes()
-          .timeout(const Duration(seconds: 40));
-
       if (generation != _speechGeneration) return;
 
       if (streamed.statusCode != 200) {
+        final responseBytes = await streamed.stream
+            .toBytes()
+            .timeout(const Duration(seconds: 40));
+
         String message = 'TIVA speech generation failed.';
 
         try {
@@ -142,14 +143,10 @@ class VoiceService {
             message = decoded['error'] as String;
           }
         } catch (_) {
-          // Keep the fallback message for non-JSON error responses.
+          // Keep the fallback message for non-JSON responses.
         }
 
         throw Exception(message);
-      }
-
-      if (responseBytes.isEmpty) {
-        throw Exception('TIVA received an empty speech response.');
       }
 
       final contentType = streamed.headers['content-type'] ?? '';
@@ -159,13 +156,37 @@ class VoiceService {
 
       if (generation != _speechGeneration) return;
 
-      final playbackComplete = _player.onPlayerComplete.first;
+      final source = _TtsStreamAudioSource();
 
-      await _player.play(BytesSource(responseBytes));
+      // Receive audio chunks progressively from Edge TTS.
+      final producer = source.addStream(streamed.stream);
 
-      await playbackComplete;
+      // Surface an early stream failure before configuring the player.
+      // This waits for only the first chunk, never the complete MP3.
+      await source.waitForFirstChunk();
+
+      await _player
+          .setAudioSource(source, preload: false)
+          .timeout(const Duration(seconds: 40));
+
+      if (generation != _speechGeneration) return;
+
+      // Playback starts while Edge TTS is still producing later chunks.
+      await _player.play();
+
+      await producer;
+      playbackCompleted = true;
     } finally {
       if (generation == _speechGeneration) {
+        if (!playbackCompleted && !abort.isCompleted) {
+          abort.complete();
+          try {
+            await _player.stop();
+          } catch (_) {
+            // Preserve the original speech-generation or playback error.
+          }
+        }
+
         _speechAbort = null;
       }
     }
@@ -189,5 +210,74 @@ class VoiceService {
     await stopSpeaking();
     await _player.dispose();
     _client.close();
+  }
+}
+
+
+/// Streams Edge TTS MP3 chunks directly into just_audio.
+class _TtsStreamAudioSource extends StreamAudioSource {
+  final StreamController<List<int>> _controller =
+      StreamController<List<int>>();
+
+  final Completer<void> _firstChunk = Completer<void>();
+
+  Future<void> addStream(Stream<List<int>> input) async {
+    try {
+      await for (final chunk in input) {
+        if (chunk.isEmpty) continue;
+        if (_controller.isClosed) break;
+
+        _controller.add(chunk);
+
+        if (!_firstChunk.isCompleted) {
+          _firstChunk.complete();
+        }
+      }
+
+      if (!_firstChunk.isCompleted) {
+        _firstChunk.completeError(
+          Exception('TIVA received an empty speech response.'),
+        );
+      }
+
+      if (!_controller.isClosed) {
+        _controller.close();
+      }
+    } catch (error, stackTrace) {
+      if (!_firstChunk.isCompleted) {
+        _firstChunk.completeError(error, stackTrace);
+      }
+
+      if (!_controller.isClosed) {
+        _controller.addError(error, stackTrace);
+        await _controller.close();
+      }
+    }
+  }
+
+  Future<void> waitForFirstChunk() {
+    return _firstChunk.future.timeout(
+      const Duration(seconds: 40),
+    );
+  }
+
+  @override
+  Future<StreamAudioResponse> request([int? start, int? end]) async {
+    if (start != null || end != null) {
+      throw UnsupportedError(
+        'TIVA speech streaming does not support byte ranges.',
+      );
+    }
+
+    await waitForFirstChunk();
+
+    return StreamAudioResponse(
+      sourceLength: null,
+      contentLength: null,
+      offset: null,
+      rangeRequestsSupported: false,
+      stream: _controller.stream,
+      contentType: 'audio/mpeg',
+    );
   }
 }
