@@ -483,6 +483,19 @@ export class TivaVoiceSession {
         break;
       }
 
+      case "speech.started":
+        if (
+          this.core.state !== "USER_SPEAKING" &&
+          this.core.state !== "USER_PAUSED"
+        ) {
+          await this.handleSpeechStart({ rms: 0 });
+        }
+        break;
+
+      case "transcript.submit":
+        await this.handleTranscriptSubmission(message.text);
+        break;
+
       case "barge_in":
         await this.interruptResponse(
           "user_interruption",
@@ -619,6 +632,7 @@ export class TivaVoiceSession {
       return;
     }
 
+    let text = '';
     try {
       const wav = pcm16ToWav(pcm);
       const audio = bytesToBase64(wav);
@@ -633,11 +647,61 @@ export class TivaVoiceSession {
         },
       );
 
-      const text = String(
+      text = String(
         transcription?.text ||
         transcription?.transcription ||
         "",
       ).trim();
+    } catch (error) {
+      if (error?.name === "AbortError") return;
+
+      console.error("TIVA VOICE TRANSCRIPTION ERROR:", error);
+
+      this.sendJson("response.error", {
+        message: "TIVA could not understand that. Please try again.",
+      });
+
+      if (!(this.core.state === 'USER_PAUSED' && this.core.active)) {
+        this.recoverResponse();
+      }
+      return;
+    }
+
+    await this.processTranscript(text);
+  }
+
+  async handleTranscriptSubmission(value) {
+    const text = String(value || "").trim();
+
+    if (!text) {
+      this.sendJson("transcript.empty");
+      if (!(this.core.state === 'USER_PAUSED' && this.core.active)) {
+        this.returnToListening();
+      }
+      return;
+    }
+
+    if (
+      this.core.state !== "USER_PAUSED" &&
+      this.core.state !== "USER_SPEAKING"
+    ) {
+      await this.handleSpeechStart({ rms: 0 });
+    }
+
+    if (this.core.state === "USER_SPEAKING") {
+      this.core.transition("THINKING", "speech_ended");
+    }
+
+    this.sendJson("input.speech.ended", {
+      reason: "android_speech_recognition",
+    });
+
+    await this.processTranscript(text);
+  }
+
+  async processTranscript(text) {
+    try {
+
 
       if (
         this.core.active &&

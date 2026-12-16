@@ -452,8 +452,9 @@ class LiveVoiceService {
       }
 
       if (type == 'session.ready') {
+        // Android speech_to_text owns Live Voice input.
+        // Keep this WebSocket for server responses and Edge TTS playback.
         _emit('ready', event);
-        unawaited(_startMicrophoneSafely());
         return;
       }
 
@@ -714,28 +715,32 @@ class LiveVoiceService {
   }
 
   Future<void> setMuted(bool muted) async {
-    if (!_connected || _muted == muted) return;
+    if (_muted == muted) return;
 
     _muted = muted;
 
-    if (muted) {
-      _microphoneRestartTimer?.cancel();
-      await _microphoneSubscription?.cancel();
-      _microphoneSubscription = null;
-      await _recorder.stop();
-      _pendingPcm.clear();
-      _resetMicrophoneLevel();
-    } else {
-      try {
-        await startMicrophone();
-      } catch (_) {
-        _muted = true;
-        rethrow;
-      }
+    // Android speech_to_text is controlled by VoiceScreen.
+    // The server mute control remains available for session state.
+    if (_connected) {
+      _sendControl({'type': 'mute', 'muted': muted});
     }
 
-    _sendControl({'type': 'mute', 'muted': muted});
     _emit('mute.changed', {'muted': muted});
+  }
+
+  void notifySpeechStarted() {
+    if (!_connected || _muted) return;
+    _sendControl({'type': 'speech.started'});
+  }
+
+  Future<void> submitTranscript(String text) async {
+    final clean = text.trim();
+    if (!_connected || _muted || clean.isEmpty) return;
+
+    _sendControl({
+      'type': 'transcript.submit',
+      'text': clean,
+    });
   }
 
   Future<void> disconnect() async {

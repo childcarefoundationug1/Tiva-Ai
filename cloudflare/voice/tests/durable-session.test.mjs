@@ -337,3 +337,88 @@ test("voice pipeline recovers safely when Whisper transcription fails", async ()
     message.type === "response.error"
   ));
 });
+
+
+test("Android speech.started enters USER_SPEAKING without duplicating notifications", async () => {
+  const { session, sent } = makePipelineSession();
+
+  await session.handleControlMessage({ type: "speech.started" });
+
+  assert.equal(session.core.state, "USER_SPEAKING");
+
+  await session.handleControlMessage({ type: "speech.started" });
+
+  assert.equal(session.core.state, "USER_SPEAKING");
+
+  const messages = readJsonMessages(sent);
+  assert.equal(
+    messages.filter(message => message.type === "input.speech.started").length,
+    1,
+  );
+});
+
+test("Android transcript.submit enters TIVA's existing response pipeline", async () => {
+  let receivedText = null;
+
+  const { session, sent } = makePipelineSession({
+    agent: async (input, _uid, _env, { onText }) => {
+      receivedText = input.messages.at(-1).content;
+      await onText("I heard you clearly.");
+      return { text: "I heard you clearly." };
+    },
+  });
+
+  await session.handleControlMessage({
+    type: "transcript.submit",
+    text: "Explain artificial intelligence.",
+  });
+
+  if (session.generationTask) {
+    await session.generationTask;
+  }
+
+  assert.equal(receivedText, "Explain artificial intelligence.");
+  assert.ok(readJsonMessages(sent).some(message =>
+    message.type === "input.speech.ended" &&
+    message.reason === "android_speech_recognition"
+  ));
+  assert.ok(readJsonMessages(sent).some(message =>
+    message.type === "transcript.final" &&
+    message.text === "Explain artificial intelligence."
+  ));
+  assert.ok(readJsonMessages(sent).some(message =>
+    message.type === "response.started"
+  ));
+});
+
+test("Android speech.started pauses active playback only once", async () => {
+  const { session, sent } = makePipelineSession();
+
+  await session.processTranscript("Tell me something interesting.");
+
+  if (session.generationTask) {
+    await session.generationTask;
+  }
+
+  assert.ok(session.core.active, "Expected an active TIVA response.");
+
+  const responseId = session.core.active.id;
+
+  await session.handleControlMessage({ type: "speech.started" });
+
+  assert.equal(session.core.state, "USER_PAUSED");
+  assert.equal(session.pausedResponseId, responseId);
+
+  await session.handleControlMessage({ type: "speech.started" });
+
+  assert.equal(session.core.state, "USER_PAUSED");
+
+  const pauseMessages = readJsonMessages(sent).filter(message =>
+    message.type === "playback.pause" &&
+    message.responseId === responseId
+  );
+
+  assert.equal(pauseMessages.length, 1);
+
+  session.clearPauseAckWaiter();
+});
