@@ -111,10 +111,20 @@ final List<Map<String, String>> voiceMessages = [];
         break;
 
       case 'microphone.started':
+        // Recorder startup alone does not prove audio reached the server.
         setState(() {
-          state = VoiceState.listening;
+          state = VoiceState.thinking;
+          soundLevel = 0;
           error = null;
         });
+        break;
+
+      case 'microphone.capture.active':
+        debugPrint(
+          'TIVA_LIVE_MIC_CAPTURE '
+          'bytes=${event['firstChunkBytes']} '
+          'rms=${event['rms']}',
+        );
         break;
 
       case 'microphone.frames.received':
@@ -122,6 +132,13 @@ final List<Map<String, String>> voiceMessages = [];
           'TIVA_LIVE_PCM_SERVER frames=${event['framesReceived']} '
           'captureMs=${event['captureMs']}',
         );
+        // The server has accepted valid microphone frames.
+        if (liveVoice.isConnected) {
+          setState(() {
+            state = VoiceState.listening;
+            error = null;
+          });
+        }
         break;
 
       case 'microphone.uplink.sent':

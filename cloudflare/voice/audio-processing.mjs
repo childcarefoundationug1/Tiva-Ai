@@ -5,9 +5,9 @@ export const VOICE_BITS_PER_SAMPLE = 16;
 export const VAD_CONFIG = Object.freeze({
   frameMs: 20,
   prerollMs: 300,
-  minimumRms: 300,
-  noiseFloor: 150,
-  speechRatio: 3,
+  minimumRms: 180,
+  noiseFloor: 80,
+  speechRatio: 2,
   speechStartMs: 120,
   silenceEndMs: 300,
   maximumUtteranceMs: 15000,

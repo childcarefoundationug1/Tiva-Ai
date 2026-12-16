@@ -63,6 +63,7 @@ class LiveVoiceService {
   int _microphoneChunkCount = 0;
   int _uplinkFrameCount = 0;
   bool _reportedSocketNotWritable = false;
+  bool _reportedFirstPcmChunk = false;
 
   int _frameSequence = 0;
   int _activeResponseId = -1;
@@ -199,12 +200,16 @@ class LiveVoiceService {
       _pendingPcm.clear();
       _microphoneChunkCount = 0;
       _uplinkFrameCount = 0;
+      _reportedFirstPcmChunk = false;
 
       final stream = await _recorder.startStream(
         const RecordConfig(
           encoder: AudioEncoder.pcm16bits,
           sampleRate: _sampleRate,
           numChannels: _channels,
+          androidConfig: AndroidRecordConfig(
+            audioSource: AndroidAudioSource.voiceRecognition,
+          ),
         ),
       );
 
@@ -320,8 +325,19 @@ class LiveVoiceService {
   }
 
   void _handleMicrophoneAudio(Uint8List chunk) {
-    if (!_connected || _muted) return;
+    if (!_connected || _muted || chunk.isEmpty) return;
     _microphoneChunkCount++;
+
+    if (!_reportedFirstPcmChunk) {
+      _reportedFirstPcmChunk = true;
+      _emit('microphone.capture.active', {
+        'firstChunkBytes': chunk.length,
+        'sampleRate': _sampleRate,
+        'channels': _channels,
+        'rms': _calculatePcmRms(chunk).round(),
+      });
+    }
+
     _updateMicrophoneLevel(chunk);
 
     if (_socket == null || _socket!.readyState != WebSocket.open) {
