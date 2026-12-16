@@ -368,6 +368,11 @@ class _AuthScreenState extends State<AuthScreen>
       prefixIcon: Icon(icon, color: _muted),
       suffixIcon: suffix,
       filled: true,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: 12,
+      ),
       fillColor: Colors.black.withValues(alpha: 0.25),
       labelStyle: const TextStyle(color: _muted),
       enabledBorder: OutlineInputBorder(
@@ -433,13 +438,13 @@ class _AuthScreenState extends State<AuthScreen>
 
               return SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 22,
-                  vertical: 24,
+                  horizontal: 14,
+                  vertical: 12,
                 ),
                 child: Center(
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxWidth: isWide ? 1000 : 470,
+                      maxWidth: isWide ? 1000 : 420,
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -567,29 +572,30 @@ class _AuthScreenState extends State<AuthScreen>
                 ),
               ),
 
-              // Only this area operates the lamp switch.
+              // Covers the visible chain and knob, allowing a genuine
+              // downward pull rather than requiring a precise tap.
               Positioned(
-                left: 95,
-                top: 150,
-                width: 55,
-                height: 65,
+                left: 98,
+                top: 104,
+                width: 64,
+                height: 120,
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: _cycleLamp,
-                  onPanStart: (_) {
+                  onVerticalDragStart: (_) {
                     _chainReturnAnimation.stop();
                     setState(() {
                       _chainPull = 0;
                     });
                   },
-                  onPanUpdate: (details) {
+                  onVerticalDragUpdate: (details) {
                     setState(() {
                       _chainPull = (_chainPull + details.delta.dy)
                           .clamp(0.0, 48.0)
                           .toDouble();
                     });
                   },
-                  onPanEnd: (_) {
+                  onVerticalDragEnd: (_) {
                     final pulled = _chainPull >= _chainTriggerDistance;
 
                     if (pulled) {
@@ -598,6 +604,7 @@ class _AuthScreenState extends State<AuthScreen>
 
                     _chainReturnAnimation.forward(from: 0);
                   },
+                  child: const SizedBox.expand(),
                 ),
               ),
 
@@ -621,7 +628,7 @@ class _AuthScreenState extends State<AuthScreen>
 
   Widget _buildLoginPanel() {
     return Container(
-      padding: const EdgeInsets.all(23),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: _surface.withValues(alpha: 0.96),
         borderRadius: BorderRadius.circular(23),
@@ -647,12 +654,12 @@ class _AuthScreenState extends State<AuthScreen>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _buildTabs(),
-            const SizedBox(height: 24),
+            const SizedBox(height: 14),
             Text(
               _registering ? 'Create your account' : 'Sign in to TIVA AI',
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 21,
+                fontSize: 18,
                 fontWeight: FontWeight.w800,
               ),
             ),
@@ -661,7 +668,7 @@ class _AuthScreenState extends State<AuthScreen>
               'Your space. Your conversations. Your AI.',
               style: TextStyle(color: _muted, fontSize: 12),
             ),
-            const SizedBox(height: 23),
+            const SizedBox(height: 14),
             TextFormField(
               controller: _email,
               keyboardType: TextInputType.emailAddress,
@@ -681,7 +688,7 @@ class _AuthScreenState extends State<AuthScreen>
                 return null;
               },
             ),
-            const SizedBox(height: 15),
+            const SizedBox(height: 10),
             TextFormField(
               controller: _password,
               obscureText: _obscurePassword,
@@ -719,7 +726,7 @@ class _AuthScreenState extends State<AuthScreen>
               },
             ),
             if (_registering) ...[
-              const SizedBox(height: 15),
+              const SizedBox(height: 10),
               TextFormField(
                 controller: _confirmPassword,
                 obscureText: _obscureConfirmPassword,
@@ -752,7 +759,7 @@ class _AuthScreenState extends State<AuthScreen>
             ],
             if (!_registering) _buildRememberAndForgot(),
             if (_error != null) ...[
-              const SizedBox(height: 15),
+              const SizedBox(height: 10),
               Container(
                 padding: const EdgeInsets.all(11),
                 decoration: BoxDecoration(
@@ -771,9 +778,9 @@ class _AuthScreenState extends State<AuthScreen>
                 ),
               ),
             ],
-            const SizedBox(height: 21),
+            const SizedBox(height: 14),
             SizedBox(
-              height: 51,
+              height: 46,
               child: FilledButton(
                 onPressed: _loading ? null : _submit,
                 style: FilledButton.styleFrom(
@@ -802,11 +809,11 @@ class _AuthScreenState extends State<AuthScreen>
                       ),
               ),
             ),
-            const SizedBox(height: 21),
+            const SizedBox(height: 14),
             _buildDivider(),
-            const SizedBox(height: 17),
+            const SizedBox(height: 12),
             _buildSocialButtons(),
-            const SizedBox(height: 19),
+            const SizedBox(height: 13),
             Center(
               child: TextButton(
                 onPressed: _loading
@@ -854,7 +861,7 @@ class _AuthScreenState extends State<AuthScreen>
         onTap: () => _changeMode(registering),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
-          padding: const EdgeInsets.symmetric(vertical: 12),
+          padding: const EdgeInsets.symmetric(vertical: 9),
           decoration: BoxDecoration(
             color: selected ? _neon : Colors.transparent,
             borderRadius: BorderRadius.circular(9),

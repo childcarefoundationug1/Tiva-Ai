@@ -43,14 +43,7 @@ class _VoiceScreenState extends State<VoiceScreen> with SingleTickerProviderStat
   bool busy = false;
   bool liveConversation = false;
   bool _microphoneMuted = false;
-  bool _liveTurnSubmitted = false;
-  Timer? _liveSilenceTimer;
-  Timer? _liveRestartTimer;
   DateTime? _lastLiveSoundDiagnosticAt;
-  String _liveCommitted = '';
-  String _liveCurrent = '';
-  int _liveListenGeneration = 0;
-  int _liveRecoveryAttempts = 0;
   Completer<void>? _liveResponseAbort;
   bool _liveResponseCancelled = false;
   final TextEditingController draftController = TextEditingController();
@@ -76,32 +69,6 @@ final List<Map<String, String>> voiceMessages = [];
       ),
     );
 
-    voice.onRecognitionError = (message) {
-      if (!mounted || !liveConversation || busy) return;
-
-      _commitLiveCurrent();
-
-      setState(() {
-        soundLevel = 0;
-        error = 'Reconnecting speech recognition...';
-      });
-
-      _scheduleLiveRestart();
-    };
-
-    voice.onRecognitionStatus = (status) {
-      if (status.toLowerCase() != 'done' ||
-          !mounted ||
-          !liveConversation ||
-          _microphoneMuted ||
-          busy ||
-          _liveTurnSubmitted) {
-        return;
-      }
-
-      _commitLiveCurrent();
-      _scheduleLiveRestart();
-    };
   }
 
   @override
@@ -109,9 +76,6 @@ final List<Map<String, String>> voiceMessages = [];
     _cancelLiveResponse();
     _liveVoiceEvents?.cancel();
     unawaited(liveVoice.dispose());
-    _liveSilenceTimer?.cancel();
-    _liveRestartTimer?.cancel();
-    _liveListenGeneration++;
     _orbController.dispose();
     draftController.dispose();
     voice.dispose();
@@ -308,8 +272,6 @@ final List<Map<String, String>> voiceMessages = [];
   Future<void> startLiveConversation() async {
     if (!mounted || busy || liveConversation) return;
 
-    _liveSilenceTimer?.cancel();
-    _liveRestartTimer?.cancel();
 
     setState(() {
       liveConversation = true;
@@ -353,271 +315,12 @@ final List<Map<String, String>> voiceMessages = [];
     });
 
     _cancelLiveResponse();
-    _liveSilenceTimer?.cancel();
-    _liveRestartTimer?.cancel();
-    _liveListenGeneration++;
     await liveVoice.disconnect();
     await voice.stopListening();
     await voice.stopSpeaking();
 
     if (mounted) {
       setState(() => state = VoiceState.idle);
-    }
-  }
-
-  String _combinedLiveTranscript() {
-    final recognizedSpeech = [_liveCommitted, _liveCurrent]
-        .where((part) => part.trim().isNotEmpty)
-        .join(' ')
-        .trim();
-
-    return TivaTranscriptNormalizer.normalize(recognizedSpeech);
-  }
-
-  // Merge recognition text while avoiding repeated overlap.
-  String _mergeLiveText(String existing, String incoming) {
-    final oldText = existing.trim().replaceAll(RegExp(r'\s+'), ' ');
-    final newText = incoming.trim().replaceAll(RegExp(r'\s+'), ' ');
-
-    if (oldText.isEmpty) return newText;
-    if (newText.isEmpty) return oldText;
-
-    final oldWords = oldText.split(' ');
-    final newWords = newText.split(' ');
-
-    if (newText.toLowerCase() == oldText.toLowerCase() ||
-        oldText.toLowerCase().endsWith(' ${newText.toLowerCase()}')) {
-      return oldText;
-    }
-
-    if (newText.toLowerCase().startsWith('${oldText.toLowerCase()} ')) {
-      return newText;
-    }
-
-    var overlap = 0;
-    final maximum = oldWords.length < newWords.length
-        ? oldWords.length
-        : newWords.length;
-
-    for (var count = 1; count <= maximum; count++) {
-      final oldTail = oldWords.skip(oldWords.length - count);
-      final newHead = newWords.take(count);
-
-      if (oldTail.join(' ').toLowerCase() ==
-          newHead.join(' ').toLowerCase()) {
-        overlap = count;
-      }
-    }
-
-    return [
-      oldText,
-      ...newWords.skip(overlap),
-    ].join(' ');
-  }
-
-  // Preserve unfinished speech before recognition restarts.
-  void _commitLiveCurrent() {
-    final partial = _liveCurrent.trim();
-    if (partial.isEmpty) return;
-
-    _liveCommitted = _mergeLiveText(_liveCommitted, partial);
-    _liveCurrent = '';
-  }
-
-  void _scheduleLiveEndpoint() {
-    _liveSilenceTimer?.cancel();
-    if (_microphoneMuted || !liveConversation) return;
-
-    // Submit only after 8 uninterrupted seconds without speech activity.
-    // Speech activity resets the timer; short pauses and recognition restarts
-    // must not discard the accumulated transcript.
-    _liveSilenceTimer = Timer(
-      const Duration(seconds: 8),
-      () async {
-        if (!mounted ||
-            !liveConversation ||
-            _microphoneMuted ||
-            busy ||
-            _liveTurnSubmitted) {
-          return;
-        }
-
-        final completeMessage = _combinedLiveTranscript();
-        if (completeMessage.isEmpty) return;
-
-        _liveTurnSubmitted = true;
-        _liveRestartTimer?.cancel();
-        _liveListenGeneration++;
-
-        _liveCommitted = '';
-        _liveCurrent = '';
-
-        setState(() {
-          transcript = completeMessage;
-          soundLevel = 0;
-        });
-
-        await voice.stopListening();
-
-        if (mounted && liveConversation) {
-          await processMessage(completeMessage, liveTurn: true);
-        }
-      },
-    );
-  }
-
-  void _scheduleLiveRestart() {
-    if (!mounted || !liveConversation || _microphoneMuted || busy || _liveTurnSubmitted) {
-      return;
-    }
-
-    _liveRestartTimer?.cancel();
-
-    _liveRestartTimer = Timer(
-      const Duration(milliseconds: 500),
-      () async {
-        if (!mounted || !liveConversation || _microphoneMuted || busy || _liveTurnSubmitted) {
-          return;
-        }
-
-        // Invalidate callbacks from the previous recognition session
-        // before stopping it, so stale results cannot alter the transcript.
-        _liveListenGeneration++;
-
-        await voice.stopListening();
-
-        if (mounted &&
-            liveConversation &&
-            !busy &&
-            !_microphoneMuted &&
-            !_liveTurnSubmitted) {
-          await listenForLiveTurn();
-        }
-      },
-    );
-  }
-
-  Future<void> listenForLiveTurn() async {
-    if (!mounted || !liveConversation || _microphoneMuted || busy || _liveTurnSubmitted) {
-      return;
-    }
-
-    _liveRestartTimer?.cancel();
-    final generation = ++_liveListenGeneration;
-
-    setState(() {
-      state = VoiceState.listening;
-      transcript = _combinedLiveTranscript();
-      soundLevel = 0;
-      error = null;
-    });
-
-    try {
-      final started = await voice.listen(
-        onResult: (words, isFinal) {
-          if (!mounted ||
-              !liveConversation ||
-              _microphoneMuted ||
-              busy ||
-              _liveTurnSubmitted ||
-              generation != _liveListenGeneration) {
-            return;
-          }
-
-          final cleanWords = words.trim();
-
-          if (cleanWords.isNotEmpty) {
-            _liveCurrent = cleanWords;
-          }
-
-          if (isFinal && cleanWords.isNotEmpty) {
-            _liveCommitted = _mergeLiveText(
-              _liveCommitted,
-              cleanWords,
-            );
-            _liveCurrent = '';
-          }
-
-          if (cleanWords.isNotEmpty) {
-            _scheduleLiveEndpoint();
-          }
-
-          final combined = _combinedLiveTranscript();
-
-          setState(() {
-            transcript = combined;
-          });
-
-          if (isFinal) {
-            _scheduleLiveRestart();
-          }
-        },
-        onSoundLevel: (level) {
-          if (!mounted ||
-              !liveConversation ||
-              generation != _liveListenGeneration) {
-            return;
-          }
-
-          final diagnosticNow = DateTime.now();
-          if (_lastLiveSoundDiagnosticAt == null ||
-              diagnosticNow.difference(_lastLiveSoundDiagnosticAt!) >=
-                  const Duration(milliseconds: 500)) {
-            _lastLiveSoundDiagnosticAt = diagnosticNow;
-            debugPrint(
-              'TIVA_LIVE_SOUND_DIAG level=${level.toStringAsFixed(2)}',
-            );
-          }
-
-          final normalizedLevel =
-              ((level + 2) / 12).clamp(0.0, 1.0).toDouble();
-
-          setState(() {
-            soundLevel = normalizedLevel;
-          });
-        },
-      );
-
-      if (!mounted || !liveConversation) {
-        await voice.stopListening();
-        return;
-      }
-
-      if (started) {
-        _liveRecoveryAttempts = 0;
-        return;
-      }
-
-      _liveRecoveryAttempts++;
-
-      if (_liveRecoveryAttempts <= 4) {
-        setState(() {
-          error = 'Reconnecting speech recognition...';
-        });
-        _scheduleLiveRestart();
-      } else {
-        setState(() {
-          error =
-              'Speech recognition could not reconnect. Check microphone permission and Android speech services.';
-          state = VoiceState.idle;
-        });
-      }
-    } catch (e) {
-      if (!mounted || !liveConversation) return;
-
-      _liveRecoveryAttempts++;
-
-      if (_liveRecoveryAttempts <= 4) {
-        setState(() {
-          error = 'Reconnecting speech recognition...';
-        });
-        _scheduleLiveRestart();
-      } else {
-        setState(() {
-          error = 'Could not restart speech recognition: $e';
-          state = VoiceState.idle;
-        });
-      }
     }
   }
 
@@ -721,8 +424,6 @@ final List<Map<String, String>> voiceMessages = [];
     final message = text.trim();
     if (!mounted || busy || message.isEmpty) return;
 
-    _liveSilenceTimer?.cancel();
-    _liveRestartTimer?.cancel();
 
     setState(() {
       busy = true;
@@ -829,23 +530,14 @@ final List<Map<String, String>> voiceMessages = [];
       if (mounted) {
         setState(() {
           busy = false;
-          state = VoiceState.idle;
+          state = liveTurn && liveConversation && !_microphoneMuted
+              ? VoiceState.listening
+              : VoiceState.idle;
           if (liveTurn) transcript = '';
         });
       }
 
-      if (liveTurn && mounted && liveConversation) {
-        _liveCommitted = '';
-        _liveCurrent = '';
-        _liveTurnSubmitted = false;
-        _liveSilenceTimer?.cancel();
 
-        await Future.delayed(const Duration(milliseconds: 300));
-
-        if (mounted && liveConversation && !_microphoneMuted) {
-          await listenForLiveTurn();
-        }
-      }
     }
   }
 
@@ -865,12 +557,6 @@ final List<Map<String, String>> voiceMessages = [];
     final message = draftController.text.trim();
     if (message.isEmpty || busy || !liveConversation) return;
 
-    _liveSilenceTimer?.cancel();
-    _liveRestartTimer?.cancel();
-    _liveTurnSubmitted = true;
-    _liveListenGeneration++;
-
-    await voice.stopListening();
 
     if (!mounted || !liveConversation) return;
     await processMessage(message, liveTurn: true);
