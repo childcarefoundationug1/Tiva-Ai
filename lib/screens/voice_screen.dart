@@ -56,6 +56,7 @@ class _VoiceScreenState extends State<VoiceScreen> with SingleTickerProviderStat
   int _liveListenGeneration = 0;
 
   bool _liveTurnSubmitted = false;
+  bool _liveFinalizing = false;
   bool _liveSpeechNotified = false;
 
   final TextEditingController draftController = TextEditingController();
@@ -66,7 +67,7 @@ final List<Map<String, String>> voiceMessages = [];
     super.initState();
 
     voice.onRecognitionError = (message) {
-      if (!mounted || !liveConversation || _microphoneMuted) return;
+      if (!mounted || !liveConversation || _microphoneMuted || _liveFinalizing) return;
 
       _commitLiveCurrent();
 
@@ -85,7 +86,8 @@ final List<Map<String, String>> voiceMessages = [];
           !mounted ||
           !liveConversation ||
           _microphoneMuted ||
-          _liveTurnSubmitted) {
+          _liveTurnSubmitted ||
+          _liveFinalizing) {
         return;
       }
 
@@ -385,73 +387,105 @@ final List<Map<String, String>> voiceMessages = [];
   void _scheduleLiveEndpoint() {
     _liveSilenceTimer?.cancel();
 
-    if (!liveConversation || _microphoneMuted || _liveTurnSubmitted) {
+    if (!liveConversation ||
+        _microphoneMuted ||
+        _liveTurnSubmitted ||
+        _liveFinalizing) {
       return;
     }
 
-    // Preserve the original eight-second uninterrupted-silence endpoint.
     _liveSilenceTimer = Timer(
       const Duration(seconds: 8),
       () async {
         if (!mounted ||
             !liveConversation ||
             _microphoneMuted ||
-            _liveTurnSubmitted) {
+            _liveTurnSubmitted ||
+            _liveFinalizing) {
           return;
         }
 
-        _commitLiveCurrent();
-
-        final completeMessage = _combinedLiveTranscript();
-        if (completeMessage.isEmpty) return;
-
-        _liveTurnSubmitted = true;
-        _liveSpeechNotified = false;
-
+        _liveFinalizing = true;
         _liveRestartTimer?.cancel();
         _liveRestartTimer = null;
 
+        String? stopError;
+        try {
+          await voice.stopListening();
+        } catch (e) {
+          stopError = e.toString();
+        }
+
+        if (!mounted || !liveConversation || _microphoneMuted) {
+          _liveFinalizing = false;
+          return;
+        }
+
+        // Capture the final Android recognition result before invalidating
+        // this listener's generation.
+        _commitLiveCurrent();
+        final completeMessage = _combinedLiveTranscript().trim();
+
+        if (completeMessage.isEmpty) {
+          _liveFinalizing = false;
+
+          if (stopError != null && mounted) {
+            setState(() {
+              error = 'Could not finalize speech recognition: $stopError';
+            });
+          }
+
+          _scheduleLiveRestart();
+          return;
+        }
+
+        _liveTurnSubmitted = true;
+        _liveSpeechNotified = false;
         ++_liveListenGeneration;
 
         _liveCommitted = '';
         _liveCurrent = '';
 
-        if (mounted) {
-          setState(() {
-            transcript = completeMessage;
-            soundLevel = 0;
-            error = null;
-            state = VoiceState.thinking;
-          });
-        }
-
-        await voice.stopListening();
-
-        if (!mounted || !liveConversation || _microphoneMuted) return;
+        setState(() {
+          transcript = completeMessage;
+          soundLevel = 0;
+          error = null;
+          state = VoiceState.thinking;
+        });
 
         try {
           await liveVoice.submitTranscript(completeMessage);
         } catch (e) {
+          draftController.text = completeMessage;
+
           if (mounted) {
             setState(() {
+              transcript = completeMessage;
               error = 'Could not send your message to TIVA: $e';
             });
           }
+        } finally {
+          _liveFinalizing = false;
+
+          if (mounted && liveConversation && !_microphoneMuted) {
+            _liveRestartTimer?.cancel();
+            _liveRestartTimer = Timer(
+              const Duration(milliseconds: 500),
+              () {
+                if (!mounted ||
+                    !liveConversation ||
+                    _microphoneMuted ||
+                    _liveFinalizing) {
+                  return;
+                }
+
+                _liveTurnSubmitted = false;
+                _liveSpeechNotified = false;
+                unawaited(listenForLiveTurn());
+              },
+            );
+          }
         }
-
-        // Listen again so Wait, Continue and new instructions can interrupt
-        // or resume the server-generated Edge TTS response.
-        _liveRestartTimer?.cancel();
-        _liveRestartTimer = Timer(
-          const Duration(milliseconds: 500),
-          () {
-            if (!mounted || !liveConversation || _microphoneMuted) return;
-
-            _liveTurnSubmitted = false;
-            _liveSpeechNotified = false;
-            unawaited(listenForLiveTurn());
-          },
-        );
       },
     );
   }
@@ -460,7 +494,8 @@ final List<Map<String, String>> voiceMessages = [];
     if (!mounted ||
         !liveConversation ||
         _microphoneMuted ||
-        _liveTurnSubmitted) {
+        _liveTurnSubmitted ||
+        _liveFinalizing) {
       return;
     }
 
@@ -472,7 +507,8 @@ final List<Map<String, String>> voiceMessages = [];
         if (!mounted ||
             !liveConversation ||
             _microphoneMuted ||
-            _liveTurnSubmitted) {
+            _liveTurnSubmitted ||
+            _liveFinalizing) {
           return;
         }
 
@@ -482,7 +518,8 @@ final List<Map<String, String>> voiceMessages = [];
         if (!mounted ||
             !liveConversation ||
             _microphoneMuted ||
-            _liveTurnSubmitted) {
+            _liveTurnSubmitted ||
+            _liveFinalizing) {
           return;
         }
 
@@ -496,7 +533,8 @@ final List<Map<String, String>> voiceMessages = [];
     if (!mounted ||
         !liveConversation ||
         _microphoneMuted ||
-        _liveTurnSubmitted) {
+        _liveTurnSubmitted ||
+        _liveFinalizing) {
       return;
     }
 
@@ -534,7 +572,9 @@ final List<Map<String, String>> voiceMessages = [];
             }
 
             _liveCurrent = clean;
-            _scheduleLiveEndpoint();
+            if (!_liveFinalizing) {
+              _scheduleLiveEndpoint();
+            }
           }
 
           if (isFinal && clean.isNotEmpty) {
@@ -548,10 +588,11 @@ final List<Map<String, String>> voiceMessages = [];
             });
           }
 
-          if (isFinal) {
+          if (isFinal && !_liveFinalizing) {
             _scheduleLiveRestart();
           }
         },
+        continuous: true,
         onSoundLevel: (level) {
           if (!mounted ||
               !liveConversation ||
@@ -610,6 +651,7 @@ final List<Map<String, String>> voiceMessages = [];
     _liveCurrent = '';
     _liveRecoveryAttempts = 0;
     _liveTurnSubmitted = false;
+    _liveFinalizing = false;
     _liveSpeechNotified = false;
     _liveListenGeneration++;
 

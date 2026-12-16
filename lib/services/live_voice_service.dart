@@ -688,14 +688,24 @@ class LiveVoiceService {
     _emit('playback.interrupted');
   }
 
-  void _sendControl(Map<String, dynamic> message) {
+  bool _sendControl(Map<String, dynamic> message) {
     final socket = _socket;
-    if (socket == null || !_connected || socket.readyState != WebSocket.open) return;
+
+    if (socket == null ||
+        !_connected ||
+        socket.readyState != WebSocket.open) {
+      return false;
+    }
 
     try {
       socket.add(jsonEncode(message));
+      return true;
     } catch (error) {
-      _emit('error', {'message': 'Could not send a Live Voice control event: $error'});
+      _emit(
+        'error',
+        {'message': 'Could not send a Live Voice control event: $error'},
+      );
+      return false;
     }
   }
 
@@ -735,12 +745,26 @@ class LiveVoiceService {
 
   Future<void> submitTranscript(String text) async {
     final clean = text.trim();
-    if (!_connected || _muted || clean.isEmpty) return;
+    if (clean.isEmpty) return;
 
-    _sendControl({
+    if (!_connected) {
+      throw StateError('TIVA Live Voice is not connected.');
+    }
+
+    if (_muted) {
+      throw StateError('TIVA Live Voice is muted.');
+    }
+
+    final sent = _sendControl({
       'type': 'transcript.submit',
       'text': clean,
     });
+
+    if (!sent) {
+      throw StateError(
+        'The Live Voice connection could not accept your transcript.',
+      );
+    }
   }
 
   Future<void> disconnect() async {
