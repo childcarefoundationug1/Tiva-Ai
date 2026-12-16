@@ -215,6 +215,7 @@ class VoiceService {
 
 
 /// Streams Edge TTS MP3 chunks directly into just_audio.
+// ignore: experimental_member_use
 class _TtsStreamAudioSource extends StreamAudioSource {
   final StreamController<List<int>> _controller =
       StreamController<List<int>>();
@@ -262,6 +263,7 @@ class _TtsStreamAudioSource extends StreamAudioSource {
   }
 
   @override
+  // ignore: experimental_member_use
   Future<StreamAudioResponse> request([int? start, int? end]) async {
     if (start != null || end != null) {
       throw UnsupportedError(
@@ -271,6 +273,7 @@ class _TtsStreamAudioSource extends StreamAudioSource {
 
     await waitForFirstChunk();
 
+    // ignore: experimental_member_use
     return StreamAudioResponse(
       sourceLength: null,
       contentLength: null,

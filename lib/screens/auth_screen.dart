@@ -15,6 +15,7 @@ class AuthScreen extends StatefulWidget {
 class _AuthScreenState extends State<AuthScreen>
     with TickerProviderStateMixin {
   static const Color _background = Color(0xFF020805);
+  // ignore: unused_field
   static const Color _surface = Color(0xFF0A1710);
   static const Color _neon = Color(0xFFB7FF35);
   static const Color _mint = Color(0xFF8FFFD0);
@@ -902,6 +903,7 @@ class _AiOrbPainter extends CustomPainter {
   }
 }
 
+// ignore: unused_element
 class _DustPainter extends CustomPainter {
   const _DustPainter({
     required this.light,
@@ -963,6 +965,7 @@ class _DustPainter extends CustomPainter {
 }
 
 
+// ignore: unused_element
 class _LampPainter extends CustomPainter {
   const _LampPainter({
     required this.light,
