@@ -5,7 +5,6 @@ import '../services/ai_service.dart';
 import '../services/local_store.dart';
 import '../services/voice_service.dart';
 import '../services/live_voice_service.dart';
-import '../services/tiva_transcript_normalizer.dart';
 import '../theme/tiva_theme.dart';
 
 enum VoiceState { idle, listening, thinking, speaking }
