@@ -178,7 +178,11 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Unable to sign out. Please try
+        const SnackBar(content: Text('Unable to sign out. Please try again.')),
+      );
+    }
+  }
+
   bool _matches(String query, String terms) {
     return query.isEmpty || terms.toLowerCase().contains(query);
   }
