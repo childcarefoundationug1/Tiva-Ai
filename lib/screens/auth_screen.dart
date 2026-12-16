@@ -1,10 +1,7 @@
-import 'dart:async';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:audioplayers/audioplayers.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -35,24 +32,8 @@ class _AuthScreenState extends State<AuthScreen>
   final _confirmPassword = TextEditingController();
 
   late final AnimationController _lampAnimation;
-  late final AnimationController _chainReturnAnimation;
   late final AnimationController _dustAnimation;
-  final AudioPlayer _lampAudioPlayer = AudioPlayer();
 
-  double _chainPull = 0;
-  static const double _chainTriggerDistance = 22;
-
-  // Original Lamplight sequence: OFF, amber, cyan, pink, green, cool white.
-  final List<Color> _lampColors = const [
-    Color(0xFF26352B),
-    Color(0xFFFFC46B),
-    Color(0xFF18C9DE),
-    Color(0xFFFF3D7F),
-    Color(0xFF1FCF6A),
-    Color(0xFFC8D4FF),
-  ];
-
-  int _lampIndex = 0;
   bool _registering = false;
   bool _loading = false;
   bool _obscurePassword = true;
@@ -62,7 +43,6 @@ class _AuthScreenState extends State<AuthScreen>
 
   String? _error;
 
-  Color get _lampColor => _lampColors[_lampIndex];
 
   @override
   void initState() {
@@ -72,11 +52,6 @@ class _AuthScreenState extends State<AuthScreen>
       vsync: this,
       duration: const Duration(milliseconds: 2200),
     )..repeat(reverse: true);
-
-    _chainReturnAnimation = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 420),
-    );
 
     _dustAnimation = AnimationController(
       vsync: this,
@@ -89,12 +64,10 @@ class _AuthScreenState extends State<AuthScreen>
   @override
   void dispose() {
     _lampAnimation.dispose();
-    _chainReturnAnimation.dispose();
     _dustAnimation.dispose();
     _email.dispose();
     _password.dispose();
     _confirmPassword.dispose();
-    unawaited(_lampAudioPlayer.dispose());
     super.dispose();
   }
 
@@ -112,82 +85,6 @@ class _AuthScreenState extends State<AuthScreen>
     });
   }
 
-
-  Uint8List _createLampSound(bool turningOn) {
-    const sampleRate = 22050;
-    final duration = turningOn ? 0.40 : 0.06;
-    final sampleCount = (sampleRate * duration).round();
-    final data = ByteData(44 + sampleCount * 2);
-
-    void writeText(int offset, String value) {
-      for (var i = 0; i < value.length; i++) {
-        data.setUint8(offset + i, value.codeUnitAt(i));
-      }
-    }
-
-    writeText(0, 'RIFF');
-    data.setUint32(4, 36 + sampleCount * 2, Endian.little);
-    writeText(8, 'WAVE');
-    writeText(12, 'fmt ');
-    data.setUint32(16, 16, Endian.little);
-    data.setUint16(20, 1, Endian.little);
-    data.setUint16(22, 1, Endian.little);
-    data.setUint32(24, sampleRate, Endian.little);
-    data.setUint32(28, sampleRate * 2, Endian.little);
-    data.setUint16(32, 2, Endian.little);
-    data.setUint16(34, 16, Endian.little);
-    writeText(36, 'data');
-    data.setUint32(40, sampleCount * 2, Endian.little);
-
-    for (var i = 0; i < sampleCount; i++) {
-      final t = i / sampleRate;
-
-      // Short electrical click with a descending frequency.
-      final clickDuration = 0.05;
-      var click = 0.0;
-      if (t < clickDuration) {
-        final progress = t / clickDuration;
-        final frequency = 1400 * math.pow(380 / 1400, progress);
-        final envelope = math.exp(-progress * 7);
-        click = math.sin(2 * math.pi * frequency * t) *
-            envelope * 0.22;
-      }
-
-      // Quiet 120 Hz hum, only when switching the lamp on.
-      var hum = 0.0;
-      if (turningOn && t >= 0.05 && t < 0.38) {
-        final progress = (t - 0.05) / 0.33;
-        final envelope = progress < 0.25
-            ? progress / 0.25
-            : math.exp(-(progress - 0.25) * 5);
-        hum = math.sin(2 * math.pi * 120 * (t - 0.05)) *
-            envelope * 0.045;
-      }
-
-      final sample = ((click + hum).clamp(-1.0, 1.0) * 32767).round();
-      data.setInt16(44 + i * 2, sample, Endian.little);
-    }
-
-    return data.buffer.asUint8List();
-  }
-
-  Future<void> _playLampSound(bool turningOn) async {
-    try {
-      await _lampAudioPlayer.play(
-        BytesSource(_createLampSound(turningOn)),
-      );
-    } catch (_) {
-      // Sound must never interrupt the authentication experience.
-    }
-  }
-
-  void _cycleLamp() {
-    final nextIndex = (_lampIndex + 1) % _lampColors.length;
-    setState(() {
-      _lampIndex = nextIndex;
-    });
-    unawaited(_playLampSound(nextIndex != 0));
-  }
 
   Future<void> _saveRememberedAccount() async {
     final prefs = await SharedPreferences.getInstance();
@@ -394,18 +291,19 @@ class _AuthScreenState extends State<AuthScreen>
     );
   }
 
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: _background,
-      body: AnimatedContainer(
-        duration: const Duration(milliseconds: 600),
-        decoration: BoxDecoration(
+      body: Container(
+        decoration: const BoxDecoration(
           gradient: RadialGradient(
-            center: const Alignment(0, -0.5),
-            radius: 1.2,
+            center: Alignment(0, -0.35),
+            radius: 1.15,
             colors: [
-              _lampColor.withValues(alpha: _lampIndex == 0 ? 0.015 : 0.12),
+              Color(0xFF102B1B),
+              Color(0xFF06130C),
               _background,
             ],
           ),
@@ -413,62 +311,28 @@ class _AuthScreenState extends State<AuthScreen>
         child: SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final isWide = constraints.maxWidth >= 760;
-              final lampOff = _lampIndex == 0;
-
-              final loginPanel = AnimatedOpacity(
-                opacity: lampOff ? 0 : 1,
-                duration: const Duration(milliseconds: 600),
-                curve: Curves.easeInOut,
-                child: AnimatedSlide(
-                  offset: lampOff ? const Offset(0, 0.06) : Offset.zero,
-                  duration: const Duration(milliseconds: 600),
-                  curve: Curves.easeOutCubic,
-                  child: AnimatedScale(
-                    scale: lampOff ? 0.96 : 1,
-                    duration: const Duration(milliseconds: 600),
-                    curve: Curves.easeOutCubic,
-                    child: IgnorePointer(
-                      ignoring: lampOff,
-                      child: _buildLoginPanel(),
-                    ),
-                  ),
-                ),
-              );
+              final wide = constraints.maxWidth >= 760;
 
               return SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 12,
+                  horizontal: 22,
+                  vertical: 20,
                 ),
                 child: Center(
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxWidth: isWide ? 1000 : 420,
+                      maxWidth: wide ? 460 : 430,
+                      minHeight: constraints.maxHeight - 40,
                     ),
                     child: Column(
-                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         _buildBrand(),
-                        SizedBox(height: isWide ? 30 : 8),
-                        if (isWide)
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              SizedBox(
-                                width: 300,
-                                child: Center(child: _buildLamp()),
-                              ),
-                              const SizedBox(width: 36),
-                              Expanded(child: loginPanel),
-                            ],
-                          )
-                        else ...[
-                          _buildLamp(),
-                          const SizedBox(height: 12),
-                          loginPanel,
-                        ],
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 4),
+                        _buildOrb(),
+                        const SizedBox(height: 4),
+                        _buildLoginPanel(),
+                        const SizedBox(height: 22),
                         const Text(
                           'TIVA AI  •  YOUR AI COMPANION',
                           textAlign: TextAlign.center,
@@ -506,8 +370,8 @@ class _AuthScreenState extends State<AuthScreen>
         const SizedBox(height: 7),
         Text(
           _registering
-              ? 'A brighter space starts with you.'
-              : 'Welcome back. Let there be light.',
+              ? 'Your intelligent companion.'
+              : 'A smarter way to move forward.',
           textAlign: TextAlign.center,
           style: const TextStyle(
             color: _muted,
@@ -519,103 +383,57 @@ class _AuthScreenState extends State<AuthScreen>
     );
   }
 
-  Widget _buildLamp() {
+
+  Widget _buildOrb() {
     return SizedBox(
-      width: 220,
-      height: 330,
+      width: 250,
+      height: 235,
       child: AnimatedBuilder(
         animation: Listenable.merge([
           _lampAnimation,
-          _chainReturnAnimation,
           _dustAnimation,
         ]),
         builder: (context, child) {
-          final glow = 0.65 + (_lampAnimation.value * 0.35);
-          final returnProgress =
-              Curves.elasticOut.transform(_chainReturnAnimation.value);
-          final visiblePull = _chainPull * (1 - returnProgress);
+          final pulse = 0.88 + (_lampAnimation.value * 0.12);
 
           return Stack(
             alignment: Alignment.center,
             children: [
               Container(
-                width: 160,
-                height: 125,
+                width: 175 * pulse,
+                height: 175 * pulse,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   boxShadow: [
                     BoxShadow(
-                      color: _lampColor.withValues(
-                        alpha: glow * (_lampIndex == 0 ? 0.015 : 0.19),
-                      ),
+                      color: _neon.withValues(alpha: 0.20),
                       blurRadius: 65,
-                      spreadRadius: 15,
+                      spreadRadius: 22,
+                    ),
+                    BoxShadow(
+                      color: _mint.withValues(alpha: 0.12),
+                      blurRadius: 95,
+                      spreadRadius: 35,
                     ),
                   ],
                 ),
               ),
               CustomPaint(
-                size: const Size(190, 292),
-                painter: _LampPainter(
-                  light: _lampColor,
-                  glow: glow,
-                  isOff: _lampIndex == 0,
-                  chainPull: visiblePull,
-                ),
-              ),
-              CustomPaint(
-                size: const Size(190, 292),
-                painter: _DustPainter(
-                  light: _lampColor,
+                size: const Size(210, 210),
+                painter: _AiOrbPainter(
                   progress: _dustAnimation.value,
-                  isOff: _lampIndex == 0,
+                  pulse: pulse,
                 ),
               ),
-
-              // Covers the visible chain and knob, allowing a genuine
-              // downward pull rather than requiring a precise tap.
-              Positioned(
-                left: 98,
-                top: 104,
-                width: 64,
-                height: 120,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _cycleLamp,
-                  onVerticalDragStart: (_) {
-                    _chainReturnAnimation.stop();
-                    setState(() {
-                      _chainPull = 0;
-                    });
-                  },
-                  onVerticalDragUpdate: (details) {
-                    setState(() {
-                      _chainPull = (_chainPull + details.delta.dy)
-                          .clamp(0.0, 48.0)
-                          .toDouble();
-                    });
-                  },
-                  onVerticalDragEnd: (_) {
-                    final pulled = _chainPull >= _chainTriggerDistance;
-
-                    if (pulled) {
-                      _cycleLamp();
-                    }
-
-                    _chainReturnAnimation.forward(from: 0);
-                  },
-                  child: const SizedBox.expand(),
-                ),
-              ),
-
-              Positioned(
-                bottom: 1,
+              const Positioned(
+                bottom: 0,
                 child: Text(
-                  'PULL THE CHAIN TO CHANGE THE LIGHT',
+                  'INTELLIGENCE IN MOTION',
                   style: TextStyle(
-                    color: _muted.withValues(alpha: 0.8),
-                    fontSize: 8,
-                    letterSpacing: 1.2,
+                    color: _mint,
+                    fontSize: 9,
+                    letterSpacing: 2.2,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
@@ -630,14 +448,14 @@ class _AuthScreenState extends State<AuthScreen>
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: _surface.withValues(alpha: 0.96),
+        color: const Color(0xE80A1710),
         borderRadius: BorderRadius.circular(23),
         border: Border.all(
-          color: _lampColor.withValues(alpha: 0.22),
+          color: _neon.withValues(alpha: 0.30),
         ),
         boxShadow: [
           BoxShadow(
-            color: _lampColor.withValues(alpha: 0.07),
+            color: _neon.withValues(alpha: 0.10),
             blurRadius: 35,
             spreadRadius: 1,
           ),
@@ -979,6 +797,110 @@ class _AuthScreenState extends State<AuthScreen>
   }
 }
 
+
+
+class _AiOrbPainter extends CustomPainter {
+  const _AiOrbPainter({
+    required this.progress,
+    required this.pulse,
+  });
+
+  final double progress;
+  final double pulse;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = size.width * 0.36 * pulse;
+
+    canvas.drawCircle(
+      center,
+      radius * 1.38,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [
+            const Color(0xFF75FF3D).withValues(alpha: 0.18),
+            const Color(0xFF75FF3D).withValues(alpha: 0.025),
+            Colors.transparent,
+          ],
+        ).createShader(
+          Rect.fromCircle(center: center, radius: radius * 1.38),
+        ),
+    );
+
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..shader = const RadialGradient(
+          center: Alignment(-0.35, -0.45),
+          radius: 0.95,
+          colors: [
+            Color(0xFFE2FFE9),
+            Color(0xFF8FFFD0),
+            Color(0xFF20D968),
+            Color(0xFF07552C),
+            Color(0xFF021B0D),
+          ],
+          stops: [0.0, 0.16, 0.42, 0.75, 1.0],
+        ).createShader(
+          Rect.fromCircle(center: center, radius: radius),
+        ),
+    );
+
+    canvas.drawCircle(
+      center.translate(-radius * 0.28, -radius * 0.35),
+      radius * 0.15,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.55)
+        ..maskFilter = const MaskFilter.blur(
+          BlurStyle.normal,
+          12,
+        ),
+    );
+
+    final orbitPaint = Paint()
+      ..color = const Color(0xFF8FFFD0).withValues(alpha: 0.48)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1;
+
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(progress * 2 * math.pi);
+
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset.zero,
+        width: radius * 2.65,
+        height: radius * 0.82,
+      ),
+      orbitPaint,
+    );
+
+    canvas.drawCircle(
+      Offset(radius * 1.30, 0),
+      3.2,
+      Paint()..color = const Color(0xFFB7FF35),
+    );
+
+    canvas.restore();
+
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..color = const Color(0xFFB7FF35).withValues(alpha: 0.55)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _AiOrbPainter oldDelegate) {
+    return oldDelegate.progress != progress ||
+        oldDelegate.pulse != pulse;
+  }
+}
 
 class _DustPainter extends CustomPainter {
   const _DustPainter({

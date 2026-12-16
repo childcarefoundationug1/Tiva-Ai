@@ -5,7 +5,6 @@ import 'package:app_settings/app_settings.dart';
 import '../services/tiva_notification_service.dart';
 import '../services/local_store.dart';
 import '../theme/tiva_theme.dart';
-import '../widgets/glass_panel.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -25,6 +24,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   bool notificationBusy = false;
   bool loading = true;
   final store = LocalStore();
+  String _settingsSearch = '';
 
   @override
   void initState() {
@@ -178,140 +178,481 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Unable to sign out. Please try again.')),
-      );
-    }
+        const SnackBar(content: Text('Unable to sign out. Please try
+  bool _matches(String query, String terms) {
+    return query.isEmpty || terms.toLowerCase().contains(query);
+  }
+
+  Widget _sectionHeading(String title) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, bottom: 10, top: 22),
+      child: Text(
+        title.toUpperCase(),
+        style: const TextStyle(
+          color: TivaColors.muted,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1.1,
+        ),
+      ),
+    );
+  }
+
+  Widget _settingsPanel({required List<Widget> children}) {
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF171A18),
+        borderRadius: BorderRadius.circular(17),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.055),
+        ),
+      ),
+      child: Column(children: children),
+    );
+  }
+
+  Widget _divider() {
+    return Divider(
+      height: 1,
+      thickness: 0.6,
+      indent: 58,
+      endIndent: 14,
+      color: Colors.white.withValues(alpha: 0.07),
+    );
+  }
+
+  Widget _settingIcon(IconData icon, {Color? color}) {
+    return SizedBox(
+      width: 28,
+      child: Icon(
+        icon,
+        size: 21,
+        color: color ?? const Color(0xFFB8BDB9),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (loading) return const Center(child: CircularProgressIndicator());
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 28),
-      children: [
-        const Text('Settings', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-        const SizedBox(height: 6),
-        const Text('Personalize how TIVA works on this device.',
-            style: TextStyle(color: TivaColors.muted)),
-        const SizedBox(height: 22),
-        const Text('ACCOUNT', style: TextStyle(
-            color: TivaColors.cyan,
-            letterSpacing: 1.4,
-            fontSize: 10,
-            fontWeight: FontWeight.w800)),
-        const SizedBox(height: 10),
-        StreamBuilder<User?>(
-          stream: FirebaseAuth.instance.authStateChanges(),
-          builder: (context, snapshot) {
-            final user = snapshot.data ?? FirebaseAuth.instance.currentUser;
+    if (loading) {
+      return const Center(
+        child: CircularProgressIndicator(
+          color: Color(0xFF75FF3D),
+          strokeWidth: 2,
+        ),
+      );
+    }
 
-            return GlassPanel(
-              padding: EdgeInsets.zero,
-              child: Column(
-                children: [
-                  ListTile(
-                    leading: const Icon(
-                      Icons.account_circle_outlined,
-                      color: TivaColors.mint,
+    final query = _settingsSearch.trim().toLowerCase();
+    final show = _matches;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 32),
+      children: [
+        const Text(
+          'Settings',
+          style: TextStyle(
+            color: TivaColors.text,
+            fontSize: 27,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.5,
+          ),
+        ),
+        const SizedBox(height: 5),
+        const Text(
+          'Manage your TIVA experience.',
+          style: TextStyle(
+            color: TivaColors.muted,
+            fontSize: 13,
+          ),
+        ),
+        const SizedBox(height: 22),
+
+        // Settings search
+        TextField(
+          onChanged: (value) => setState(() => _settingsSearch = value),
+          style: const TextStyle(fontSize: 14),
+          decoration: InputDecoration(
+            hintText: 'Search settings',
+            prefixIcon: const Icon(
+              Icons.search_rounded,
+              color: TivaColors.muted,
+              size: 21,
+            ),
+            suffixIcon: _settingsSearch.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Clear search',
+                    onPressed: () => setState(() => _settingsSearch = ''),
+                    icon: const Icon(Icons.close_rounded, size: 19),
+                  ),
+            filled: true,
+            fillColor: const Color(0xFF171A18),
+            contentPadding: const EdgeInsets.symmetric(vertical: 14),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(15),
+              borderSide: BorderSide(
+                color: Colors.white.withValues(alpha: 0.06),
+              ),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(15),
+              borderSide: BorderSide(
+                color: Colors.white.withValues(alpha: 0.06),
+              ),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(15),
+              borderSide: const BorderSide(
+                color: Color(0xFF75FF3D),
+                width: 0.8,
+              ),
+            ),
+          ),
+        ),
+
+        if (show(query, 'appearance accent colour color tiva green'))
+          ...[
+            _sectionHeading('Appearance'),
+            _settingsPanel(
+              children: [
+                ListTile(
+                  minVerticalPadding: 13,
+                  leading: _settingIcon(Icons.palette_outlined),
+                  title: const Text(
+                    'Accent colour',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        'TIVA Green',
+                        style: TextStyle(
+                          color: TivaColors.muted,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Container(
+                        width: 15,
+                        height: 15,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF75FF3D),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+
+        if (show(query, 'account security login email sign out logout'))
+          ...[
+            _sectionHeading('Account'),
+            StreamBuilder<User?>(
+              stream: FirebaseAuth.instance.authStateChanges(),
+              builder: (context, snapshot) {
+                final user =
+                    snapshot.data ?? FirebaseAuth.instance.currentUser;
+
+                return _settingsPanel(
+                  children: [
+                    ListTile(
+                      minVerticalPadding: 13,
+                      leading: _settingIcon(Icons.account_circle_outlined),
+                      title: Text(
+                        user?.email ?? 'TIVA account',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      subtitle: Text(
+                        user == null ? 'Not signed in' : 'Account active',
+                        style: const TextStyle(
+                          color: TivaColors.muted,
+                          fontSize: 12,
+                        ),
+                      ),
                     ),
-                    title: Text(user?.email ?? 'TIVA account'),
-                    subtitle: Text(
-                      user == null ? 'Not signed in' : 'Account active',
-                      style: const TextStyle(color: TivaColors.muted),
+                    if (user != null) ...[
+                      _divider(),
+                      ListTile(
+                        minVerticalPadding: 12,
+                        leading: _settingIcon(
+                          Icons.logout_rounded,
+                          color: const Color(0xFFD58A8A),
+                        ),
+                        title: const Text(
+                          'Sign out',
+                          style: TextStyle(fontSize: 14),
+                        ),
+                        onTap: _signOut,
+                      ),
+                    ],
+                  ],
+                );
+              },
+            ),
+          ],
+
+        if (show(query, 'personalization display name profile'))
+          ...[
+            _sectionHeading('Personalization'),
+            _settingsPanel(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 15, 12, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(
+                            Icons.person_outline_rounded,
+                            size: 20,
+                            color: Color(0xFFB8BDB9),
+                          ),
+                          SizedBox(width: 12),
+                          Text(
+                            'Display name',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 13),
+                      TextField(
+                        controller: nameController,
+                        decoration: const InputDecoration(
+                          hintText: 'What should TIVA call you?',
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 9),
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Stored locally on this device.',
+                              style: TextStyle(
+                                color: TivaColors.muted,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: _saveName,
+                            icon: const Icon(Icons.save_outlined, size: 16),
+                            label: const Text('Save'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: const Color(0xFFB7D99F),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+
+        if (show(query, 'general app experience haptics vibration'))
+          ...[
+            _sectionHeading('General'),
+            _settingsPanel(
+              children: [
+                SwitchListTile(
+                  secondary: _settingIcon(Icons.vibration_rounded),
+                  title: const Text(
+                    'Haptic feedback',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  subtitle: const Text(
+                    'Preference saved on this device.',
+                    style: TextStyle(
+                      color: TivaColors.muted,
+                      fontSize: 11,
                     ),
                   ),
-                  if (user != null)
-                    ListTile(
-                      leading: const Icon(
-                        Icons.logout_rounded,
-                        color: Colors.redAccent,
-                      ),
-                      title: const Text('Sign out'),
-                      onTap: _signOut,
+                  value: haptics,
+                  onChanged: _setHaptics,
+                  activeThumbColor: const Color(0xFF75FF3D),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 15),
+                ),
+              ],
+            ),
+          ],
+
+        if (show(query, 'voice replies speech audio'))
+          ...[
+            _sectionHeading('Voice'),
+            _settingsPanel(
+              children: [
+                SwitchListTile(
+                  secondary: _settingIcon(Icons.record_voice_over_outlined),
+                  title: const Text(
+                    'Voice replies preference',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  subtitle: const Text(
+                    'Saved preference. Voice mode has its own in-chat switch.',
+                    style: TextStyle(
+                      color: TivaColors.muted,
+                      fontSize: 11,
                     ),
+                  ),
+                  value: voiceReplies,
+                  onChanged: _setVoice,
+                  activeThumbColor: const Color(0xFF75FF3D),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 15),
+                ),
+              ],
+            ),
+          ],
+
+        if (show(query, 'notifications android permission alerts'))
+          ...[
+            _sectionHeading('Notifications'),
+            _settingsPanel(
+              children: [
+                SwitchListTile(
+                  secondary: _settingIcon(Icons.notifications_none_rounded),
+                  title: const Text(
+                    'Notifications',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    notificationPermissionGranted
+                        ? 'Get notified when TIVA finishes an AI reply.'
+                        : 'Allow TIVA to notify you when an AI reply is ready.',
+                    style: const TextStyle(
+                      color: TivaColors.muted,
+                      fontSize: 11,
+                    ),
+                  ),
+                  value: notificationsEnabled,
+                  onChanged: notificationBusy ? null : _setNotifications,
+                  activeThumbColor: const Color(0xFF75FF3D),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 15),
+                ),
+                if (!notificationPermissionGranted) ...[
+                  _divider(),
+                  ListTile(
+                    minVerticalPadding: 12,
+                    leading: _settingIcon(Icons.settings_outlined),
+                    title: const Text(
+                      'Android notification settings',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                    trailing: const Icon(
+                      Icons.chevron_right_rounded,
+                      color: TivaColors.muted,
+                    ),
+                    onTap: _openNotificationSettings,
+                  ),
                 ],
+              ],
+            ),
+          ],
+
+        if (show(query, 'data privacy storage clear chat memory delete'))
+          ...[
+            _sectionHeading('Data & privacy'),
+            _settingsPanel(
+              children: [
+                ListTile(
+                  minVerticalPadding: 13,
+                  leading: _settingIcon(
+                    Icons.delete_sweep_outlined,
+                    color: const Color(0xFFD58A8A),
+                  ),
+                  title: const Text(
+                    'Clear chat and memory data',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  subtitle: const Text(
+                    'Delete locally saved conversations and notes.',
+                    style: TextStyle(
+                      color: TivaColors.muted,
+                      fontSize: 11,
+                    ),
+                  ),
+                  trailing: const Icon(
+                    Icons.chevron_right_rounded,
+                    color: TivaColors.muted,
+                  ),
+                  onTap: _clearLocalData,
+                ),
+              ],
+            ),
+          ],
+
+        if (show(query, 'about tiva ai development build version'))
+          ...[
+            _sectionHeading('About'),
+            _settingsPanel(
+              children: [
+                ListTile(
+                  leading: _settingIcon(Icons.info_outline_rounded),
+                  title: const Text(
+                    'TIVA AI',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  subtitle: const Text(
+                    'Development build',
+                    style: TextStyle(
+                      color: TivaColors.muted,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+
+        if (query.isNotEmpty &&
+            ![
+              'appearance accent colour color tiva green',
+              'account security login email sign out logout',
+              'personalization display name profile',
+              'general app experience haptics vibration',
+              'voice replies speech audio',
+              'notifications android permission alerts',
+              'data privacy storage clear chat memory delete',
+              'about tiva ai development build version',
+            ].any((terms) => terms.contains(query) || query.split(' ').any(terms.contains)))
+          const Padding(
+            padding: EdgeInsets.only(top: 30),
+            child: Center(
+              child: Text(
+                'No matching settings found.',
+                style: TextStyle(color: TivaColors.muted, fontSize: 13),
               ),
-            );
-          },
-        ),
-        const SizedBox(height: 22),
-        const Text('PERSONALIZATION', style: TextStyle(color: TivaColors.cyan,
-            letterSpacing: 1.4, fontSize: 10, fontWeight: FontWeight.w800)),
-        const SizedBox(height: 10),
-        TextField(controller: nameController,
-          decoration: InputDecoration(labelText: 'Your display name',
-            hintText: 'What should TIVA call you?',
-            suffixIcon: IconButton(icon: const Icon(Icons.save_outlined), onPressed: _saveName))),
-        const SizedBox(height: 8),
-        const Text('This name is stored locally. It is not yet automatically added to AI prompts.',
-            style: TextStyle(color: TivaColors.muted, fontSize: 11)),
-        const SizedBox(height: 22),
-        const Text('APP EXPERIENCE', style: TextStyle(color: TivaColors.cyan,
-            letterSpacing: 1.4, fontSize: 10, fontWeight: FontWeight.w800)),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Haptic feedback'),
-          subtitle: const Text('Preference saved; haptic actions will be wired into controls later.',
-              style: TextStyle(color: TivaColors.muted, fontSize: 11)),
-          value: haptics, onChanged: _setHaptics,
-          activeThumbColor: TivaColors.cyan),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Voice replies preference'),
-          subtitle: const Text('Saved preference. Chat voice mode still has its own in-chat switch.',
-              style: TextStyle(color: TivaColors.muted, fontSize: 11)),
-          value: voiceReplies, onChanged: _setVoice,
-          activeThumbColor: TivaColors.cyan),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Notifications'),
-          subtitle: Text(
-            notificationPermissionGranted
-                ? 'Receive a notification when TIVA finishes an AI reply in the background.'
-                : 'Allow TIVA to notify you when an AI reply is ready.',
-            style: const TextStyle(
-              color: TivaColors.muted,
-              fontSize: 11,
             ),
-          ),
-          value: notificationsEnabled,
-          onChanged: notificationBusy ? null : _setNotifications,
-          activeThumbColor: TivaColors.cyan,
-        ),
-        if (!notificationPermissionGranted)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(
-              Icons.notifications_off_outlined,
-              color: TivaColors.muted,
-            ),
-            title: const Text('Open notification settings'),
-            subtitle: const Text(
-              'Check whether Android allows TIVA notifications.',
-              style: TextStyle(
-                color: TivaColors.muted,
-                fontSize: 11,
-              ),
-            ),
-            trailing: const Icon(Icons.open_in_new, size: 18),
-            onTap: _openNotificationSettings,
           ),
 
-        const SizedBox(height: 20),
-        const Text('DATA & PRIVACY', style: TextStyle(color: TivaColors.cyan,
-            letterSpacing: 1.4, fontSize: 10, fontWeight: FontWeight.w800)),
-        const SizedBox(height: 8),
-        GlassPanel(padding: EdgeInsets.zero, radius: BorderRadius.circular(18), child: ListTile(
-          leading: const Icon(Icons.delete_sweep_outlined, color: Colors.redAccent),
-          title: const Text('Clear chat and memory data'),
-          subtitle: const Text('Delete locally saved conversations and notes.',
-              style: TextStyle(color: TivaColors.muted, fontSize: 11)),
-          onTap: _clearLocalData,
-        )),
-        const SizedBox(height: 16),
-        const Text('TIVA AI · Development build',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: TivaColors.muted, fontSize: 11)),
+        const SizedBox(height: 28),
+        const Center(
+          child: Text(
+            'TIVA AI',
+            style: TextStyle(
+              color: TivaColors.muted,
+              fontSize: 11,
+              letterSpacing: 1.2,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
       ],
     );
   }
