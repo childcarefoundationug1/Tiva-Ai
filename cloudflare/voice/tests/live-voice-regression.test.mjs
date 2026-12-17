@@ -165,3 +165,76 @@ test("a different instruction cancels the paused answer and starts a new turn", 
   assert.ok(jsonEvents(sent).some(x => x.type === "response.started"));
   assert.equal(getAgentCalls(), 1);
 });
+
+test("active responses reset VAD and normal VAD resumes after playback completion", async () => {
+  const { session, response } = makeSession("Wait");
+
+  const vad = new VoiceActivityDetector();
+  vad.process(pcm(320, 1000));
+
+  assert.equal(vad.speechMs, 20);
+  assert.equal(vad.pendingSpeech.length, 1);
+
+  let resetCalls = 0;
+  let processCalls = 0;
+
+  const originalReset = vad.reset.bind(vad);
+  const originalProcess = vad.process.bind(vad);
+
+  vad.reset = () => {
+    resetCalls++;
+    return originalReset();
+  };
+
+  vad.process = (...args) => {
+    processCalls++;
+    return originalProcess(...args);
+  };
+
+  session.vad = vad;
+
+  function audioFrame(sequence) {
+    const frame = new Uint8Array(10 + 640);
+    const view = new DataView(frame.buffer);
+
+    view.setUint8(0, 1);
+    view.setUint8(1, 0x01);
+    view.setUint32(2, sequence, false);
+    view.setUint32(6, sequence * 20, false);
+
+    // Supply actual speech-level PCM instead of a silent zero-filled frame.
+    for (let offset = 10; offset < frame.length; offset += 2) {
+      view.setInt16(offset, 1000, true);
+    }
+
+    return frame;
+  }
+
+  // A response is already active in this fixture.
+  await session.handleSocketMessage({
+    data: audioFrame(1),
+  });
+
+  assert.equal(resetCalls, 1);
+  assert.equal(processCalls, 0);
+  assert.equal(vad.speechMs, 0);
+  assert.equal(vad.pendingSpeech.length, 0);
+  assert.equal(vad.preroll.length, 0);
+  assert.equal(vad.speaking, false);
+
+  // Simulate the actual completed-playback lifecycle.
+  response.finishedSending = true;
+  response.playbackFinished = true;
+
+  assert.equal(session.core.complete(response.id), true);
+  assert.equal(session.core.active, null);
+
+  // The next microphone frame must be processed normally.
+  await session.handleSocketMessage({
+    data: audioFrame(2),
+  });
+
+  assert.equal(resetCalls, 1);
+  assert.equal(processCalls, 1);
+  assert.equal(vad.speechMs, 20);
+});

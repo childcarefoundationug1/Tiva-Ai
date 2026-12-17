@@ -565,6 +565,26 @@ final List<Map<String, String>> voiceMessages = [];
 
           final clean = words.replaceAll(RegExp(r'\s+'), ' ').trim();
 
+          // While TIVA is answering, background conversation and partial
+          // recognition must never interrupt playback. Only a final,
+          // explicit pause command is allowed through.
+          final responseInProgress =
+              liveVoice.hasActiveResponse && !liveVoice.isResponsePaused;
+
+          if (responseInProgress) {
+            final pauseCommand = RegExp(
+              r'^(please\s+)?(wait|hold on|pause|stop)(\s+please)?[.!?]*$',
+              caseSensitive: false,
+            );
+
+            if (!isFinal || !pauseCommand.hasMatch(clean)) {
+              if (isFinal) {
+                _scheduleLiveRestart();
+              }
+              return;
+            }
+          }
+
           if (clean.isNotEmpty) {
             if (!_liveSpeechNotified) {
               _liveSpeechNotified = true;

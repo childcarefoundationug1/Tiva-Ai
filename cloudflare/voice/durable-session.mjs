@@ -169,7 +169,12 @@ export class TivaVoiceSession {
       }, {
         headers: { "Cache-Control": "no-store" },
       });
-    } catch {
+    } catch (error) {
+      console.error(
+        "TIVA VOICE TICKET CREATION ERROR:",
+        error?.stack || error,
+      );
+
       return Response.json(
         { success: false, error: "Could not create voice session." },
         { status: 400 },
@@ -389,12 +394,20 @@ export class TivaVoiceSession {
       });
     }
 
-    const result = this.vad.process(frame.pcm);
+    // Android speech recognition handles user interruptions while a
+    // response is active. Background audio must not trigger server-side VAD.
+    if (this.core.active) {
+      // Discard all buffered audio while TIVA is responding.
+      // Android recognition handles explicit user interruptions.
+      this.vad.reset();
+    } else {
+      const result = this.vad.process(frame.pcm);
 
-    if (result.type === "speech_start") {
-      await this.handleSpeechStart(result);
-    } else if (result.type === "speech_end") {
-      await this.handleSpeechEnd(result);
+      if (result.type === "speech_start") {
+        await this.handleSpeechStart(result);
+      } else if (result.type === "speech_end") {
+        await this.handleSpeechEnd(result);
+      }
     }
   }
 

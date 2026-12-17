@@ -54,6 +54,7 @@ class LiveVoiceService {
   bool _disposed = false;
   bool _playing = false;
   bool _playbackPaused = false;
+  bool _responseActive = false;
   bool _microphoneStarting = false;
 
   DateTime? _lastLevelEventAt;
@@ -76,6 +77,8 @@ class LiveVoiceService {
   bool get isConnected => _connected;
   bool get isMuted => _muted;
   bool get isPlaying => _playing;
+  bool get hasActiveResponse => _responseActive;
+  bool get isResponsePaused => _playbackPaused;
 
   void _emit(String type, [Map<String, dynamic> data = const {}]) {
     if (_disposed || _events.isClosed) return;
@@ -424,6 +427,14 @@ class LiveVoiceService {
         if (id is int) {
           _activeResponseId = id;
           _playedSentences[id] = 0;
+          _responseActive = true;
+        }
+      }
+
+      if (type == 'response.completed') {
+        final id = event['responseId'];
+        if (id is! int || id == _activeResponseId) {
+          _responseActive = false;
         }
       }
 
@@ -438,6 +449,10 @@ class LiveVoiceService {
       }
 
       if (type == 'response.cancelled') {
+        final id = event['responseId'];
+        if (id is! int || id == _activeResponseId) {
+          _responseActive = false;
+        }
         unawaited(_stopPlaybackForInterruption(sendProgress: false));
       }
 
