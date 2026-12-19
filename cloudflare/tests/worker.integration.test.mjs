@@ -77,10 +77,8 @@ async function invoke({
   body = makeBody(),
   keys = [signingKey],
   aiRun = async () => ({ response: JSON.stringify({ type: "final", answer: "Hello! I am TIVA." }) }),
-  limiter = async () => ({ success: true }),
   rawBody,
   includeAI = true,
-  includeLimiter = true,
   envOverrides = {},
   fetchImpl
 } = {}) {
@@ -115,9 +113,6 @@ async function invoke({
     const env = {
       FIREBASE_PROJECT_ID: projectId,
       ...(includeAI ? { AI: { run: aiRun } } : {}),
-      ...(includeLimiter
-        ? { TIVA_USER_LIMITER: { limit: limiter } }
-        : {}),
       ...envOverrides
     };
 
@@ -177,23 +172,7 @@ test("Invalid signing-key response fails closed", async () => {
   assert.equal(response.status, 503);
 });
 
-test("Rate limiter rejects excessive requests", async () => {
-  const response = await invoke({
-    limiter: async () => ({ success: false })
-  });
 
-  assert.equal(response.status, 429);
-});
-
-test("Rate limiter failure returns service unavailable", async () => {
-  const response = await invoke({
-    limiter: async () => {
-      throw new Error("Simulated limiter failure");
-    }
-  });
-
-  assert.equal(response.status, 503);
-});
 
 test("AI service failure returns a safe generic error", async () => {
   const originalError = console.error;
@@ -434,13 +413,6 @@ test("Missing Workers AI binding fails closed", async () => {
   assert.equal(response.status, 503);
 });
 
-test("Missing rate limiter binding fails closed", async () => {
-  const response = await invoke({
-    includeLimiter: false
-  });
-
-  assert.equal(response.status, 503);
-});
 
 test("Future-issued Firebase token is rejected", async () => {
   const response = await invoke({
@@ -498,21 +470,7 @@ test("Malformed JWT structure is rejected", async () => {
   assert.equal(response.status, 401);
 });
 
-test("Null rate limiter response fails safely with 503", async () => {
-  const response = await invoke({
-    limiter: async () => null
-  });
 
-  assert.equal(response.status, 503);
-});
-
-test("Rate limiter response without success fails safely with 503", async () => {
-  const response = await invoke({
-    limiter: async () => ({})
-  });
-
-  assert.equal(response.status, 503);
-});
 
 test("Unexpected normal AI response returns safe error", async () => {
   const originalError = console.error;
@@ -841,15 +799,6 @@ test("Vision endpoint rejects missing Firebase authentication", async () => {
   assert.equal(response.status, 401);
 });
 
-test("Vision endpoint enforces the user rate limit", async () => {
-  const response = await invoke({
-    path: "/v1/vision",
-    body: makeVisionBody(),
-    limiter: async () => ({ success: false })
-  });
-
-  assert.equal(response.status, 429);
-});
 
 test("Vision endpoint fails closed without the AI binding", async () => {
   const response = await invoke({
@@ -963,15 +912,6 @@ test("TTS endpoint rejects missing Firebase authentication", async () => {
   assert.equal(response.status, 401);
 });
 
-test("TTS endpoint enforces the existing user rate limiter", async () => {
-  const response = await invoke({
-    path: "/v1/tts",
-    body: { text: "Hello TIVA" },
-    limiter: async () => ({ success: false })
-  });
-
-  assert.equal(response.status, 429);
-});
 
 test("TTS endpoint rejects malformed JSON", async () => {
   const response = await invoke({

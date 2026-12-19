@@ -438,7 +438,7 @@ function validate(body) {
   };
 }
 
-async function authenticateAndRateLimit(request, env) {
+async function authenticateRequest(request, env) {
   let firebaseUid;
 
   try {
@@ -461,59 +461,12 @@ async function authenticateAndRateLimit(request, env) {
     };
   }
 
-  if (!env.TIVA_USER_LIMITER ||
-      typeof env.TIVA_USER_LIMITER.limit !== "function") {
-    return {
-      response: jsonResponse({
-        success: false,
-        error: "User rate-limiting service is not configured."
-      }, 503)
-    };
-  }
-
-  let rateLimit;
-
-  try {
-    rateLimit = await env.TIVA_USER_LIMITER.limit({
-      key: firebaseUid
-    });
-  } catch {
-    return {
-      response: jsonResponse({
-        success: false,
-        error: "User rate-limiting service is temporarily unavailable."
-      }, 503)
-    };
-  }
-
-  if (
-    !rateLimit ||
-    typeof rateLimit !== "object" ||
-    typeof rateLimit.success !== "boolean"
-  ) {
-    return {
-      response: jsonResponse({
-        success: false,
-        error: "User rate-limiting service returned an invalid response."
-      }, 503)
-    };
-  }
-
-  if (!rateLimit.success) {
-    return {
-      response: jsonResponse({
-        success: false,
-        error: "You have reached the request limit. Please try again later."
-      }, 429)
-    };
-  }
-
   return { firebaseUid };
 }
 
 
 async function agent(request, env) {
-  const auth = await authenticateAndRateLimit(request, env);
+  const auth = await authenticateRequest(request, env);
 
   if (auth.response) return auth.response;
 
@@ -673,7 +626,7 @@ function validateVisionImage(mimeType, imageBase64) {
 }
 
 async function vision(request, env) {
-  const auth = await authenticateAndRateLimit(request, env);
+  const auth = await authenticateRequest(request, env);
 
   if (auth.response) return auth.response;
 
@@ -816,7 +769,7 @@ async function vision(request, env) {
 }
 
 async function chat(request, env, streaming) {
-  const auth = await authenticateAndRateLimit(request, env);
+  const auth = await authenticateRequest(request, env);
 
   if (auth.response) return auth.response;
 
@@ -984,7 +937,7 @@ async function chat(request, env, streaming) {
 
 
 async function synthesizeTtsResponse(request, env) {
-  const auth = await authenticateAndRateLimit(request, env);
+  const auth = await authenticateRequest(request, env);
   if (auth.response) return auth.response;
 
   const contentLength = Number(request.headers.get("Content-Length") || 0);
@@ -1149,7 +1102,7 @@ async function synthesizeTtsResponse(request, env) {
 }
 
 async function createVoiceSession(request, env) {
-  const auth = await authenticateAndRateLimit(request, env);
+  const auth = await authenticateRequest(request, env);
 
   if (auth.response) return auth.response;
 

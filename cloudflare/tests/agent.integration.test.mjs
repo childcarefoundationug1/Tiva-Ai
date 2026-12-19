@@ -95,10 +95,8 @@ async function invoke({
   keys = [signingKey],
   keyResponses,
   aiRun = async () => ({ response: "Hello! I am TIVA." }),
-  limiter = async () => ({ success: true }),
   rawBody,
   includeAI = true,
-  includeLimiter = true,
   envOverrides = {},
   fetchMock
 } = {}) {
@@ -153,9 +151,6 @@ async function invoke({
     const env = {
       FIREBASE_PROJECT_ID: projectId,
       ...(includeAI ? { AI: { run: aiRun } } : {}),
-      ...(includeLimiter
-        ? { TIVA_USER_LIMITER: { limit: limiter } }
-        : {}),
       ...envOverrides
     };
 
@@ -241,37 +236,7 @@ test("Agent endpoint rejects missing Firebase authentication", async () => {
   assert.equal(modelCalls, 0);
 });
 
-test("Agent endpoint enforces the existing rate limiter", async () => {
-  let modelCalls = 0;
 
-  const response = await invoke({
-    path: "/v1/agent",
-    limiter: async () => ({ success: false }),
-    aiRun: async () => {
-      modelCalls++;
-      return {};
-    }
-  });
-
-  assert.equal(response.status, 429);
-  assert.equal(modelCalls, 0);
-});
-
-test("Agent endpoint fails closed when the rate limiter is unavailable", async () => {
-  let modelCalls = 0;
-
-  const response = await invoke({
-    path: "/v1/agent",
-    includeLimiter: false,
-    aiRun: async () => {
-      modelCalls++;
-      return {};
-    }
-  });
-
-  assert.equal(response.status, 503);
-  assert.equal(modelCalls, 0);
-});
 
 test("Agent endpoint fails closed when Workers AI is unavailable", async () => {
   const response = await invoke({
