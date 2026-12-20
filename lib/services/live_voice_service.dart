@@ -609,9 +609,7 @@ class LiveVoiceService {
 
     if (responseId == _activeResponseId) {
       _responseActive = false;
-      _emit('response.playback_completed', {
-        'responseId': responseId,
-      });
+      _emit('response.playback_completed', {'responseId': responseId});
     }
   }
 

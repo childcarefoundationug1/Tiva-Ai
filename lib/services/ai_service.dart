@@ -326,10 +326,7 @@ class AiService {
           .post(
             uri,
             headers: headers,
-            body: jsonEncode({
-              'prompt': cleanPrompt,
-              'steps': 4,
-            }),
+            body: jsonEncode({'prompt': cleanPrompt, 'steps': 4}),
           )
           .timeout(const Duration(seconds: 180));
     } on SocketException {
@@ -361,9 +358,7 @@ class AiService {
         bytes[0] != 0xFF ||
         bytes[1] != 0xD8 ||
         bytes[2] != 0xFF) {
-      throw AiServiceException(
-        'TIVA received an invalid generated image.',
-      );
+      throw AiServiceException('TIVA received an invalid generated image.');
     }
 
     return Uint8List.fromList(bytes);
