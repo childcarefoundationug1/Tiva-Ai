@@ -2,6 +2,11 @@ name: TIVA Dart Formatting Patch
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'lib/**'
+      - 'test/**'
+      - '.github/workflows/flutter-format-patch.yml'
 
 permissions:
   contents: read
