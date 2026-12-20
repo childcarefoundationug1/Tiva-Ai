@@ -1,4 +1,6 @@
 import 'dart:typed_data';
+import 'dart:io';
+import 'package:path_provider/path_provider.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -19,12 +21,16 @@ class _ChatMessage {
   final String content;
   final List<Map<String, String>> attachments;
   final DateTime? sentAt;
+  final String? imagePath;
+  final bool isGeneratingImage;
 
   const _ChatMessage(
     this.role,
     this.content, {
     this.attachments = const [],
     this.sentAt,
+    this.imagePath,
+    this.isGeneratingImage = false,
   });
 }
 
@@ -179,11 +185,20 @@ class ChatScreenState extends State<ChatScreen> {
                   .where((a) => a['name']!.isNotEmpty)
                   .toList();
 
+          final savedContent = m['content']?.toString() ?? '';
+          final wasGeneratingImage =
+              savedContent == 'Creating your image…' &&
+              m['imagePath'] == null;
+
           return _ChatMessage(
             m['role']?.toString() ?? '',
-            m['content']?.toString() ?? '',
+            wasGeneratingImage
+                ? 'Image generation was interrupted. Please try again.'
+                : savedContent,
             attachments: savedAttachments,
             sentAt: DateTime.tryParse(m['sentAt']?.toString() ?? ''),
+            imagePath: m['imagePath']?.toString(),
+            isGeneratingImage: false,
           );
         }),
       );
@@ -200,6 +215,7 @@ class ChatScreenState extends State<ChatScreen> {
       'content': m.content,
       if (m.sentAt != null) 'sentAt': m.sentAt!.toIso8601String(),
       if (m.attachments.isNotEmpty) 'attachments': m.attachments,
+      if (m.imagePath != null) 'imagePath': m.imagePath,
     }).toList();
     if (payload.isEmpty) return;
     await store.saveConversation(conversationId, conversationTitle, payload);
@@ -341,6 +357,260 @@ class ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  bool _isImageGenerationPrompt(String value) {
+    final prompt = value.trim().toLowerCase();
+    if (prompt.isEmpty) return false;
+
+    // Keep ordinary informational questions in normal chat.
+    if (RegExp(
+      r'^(how|what|why|when|where|explain|describe|tell me about)\b',
+    ).hasMatch(prompt)) {
+      return false;
+    }
+
+    // Recognize direct image-generation instructions.
+    final directAction = RegExp(
+      r'^(?:(?:hey\s+tiva|tiva[,]?)\s+)?'
+      r'(?:(?:please)\s+)?'
+      r'(?:(?:can|could|would)\s+you\s+)?'
+      r'(?:(?:please)\s+)?'
+      r'(create|generate|make|draw|paint|illustrate|design|render)\b',
+    );
+
+    if (!directAction.hasMatch(prompt)) return false;
+
+    // Drawing, painting and illustrating explicitly request visual output.
+    if (RegExp(r'\b(draw|paint|illustrate)\b').hasMatch(prompt)) {
+      return true;
+    }
+
+    // Explicit image formats and visual-production terminology.
+    final imageTerms = RegExp(
+      r'\b(image|picture|photo|photograph|portrait|illustration|'
+      r'artwork|wallpaper|logo|icon|poster|drawing|visual|'
+      r'landscape|sunset|sunrise|cityscape|character|'
+      r'anime|watercolor|sketch|render|graphic|banner|'
+      r'background|cover art|album cover|thumbnail)\b',
+    );
+
+    if (imageTerms.hasMatch(prompt)) return true;
+
+    // Keep ordinary documents and planning requests in normal chat.
+    final nonVisualRequests = RegExp(
+      r'\b(timetable|schedule|business plan|study plan|garden plan|lesson plan|'
+      r'meal plan|report|essay|resume|spreadsheet|budget|code|'
+      r'table of data)\b',
+    );
+
+    if (nonVisualRequests.hasMatch(prompt)) return false;
+
+    // Recognize visual subjects in natural prompts such as
+    // "Create a beautiful cat sitting in a garden".
+    final visualSubjects = RegExp(
+      r'\b(cat|kitten|dog|puppy|lion|tiger|elephant|'
+      r'giraffe|zebra|horse|bird|eagle|parrot|butterfly|'
+      r'fish|dolphin|whale|rabbit|wolf|fox|bear|deer|'
+      r'person|people|man|woman|boy|girl|baby|child|'
+      r'king|queen|warrior|hero|villain|angel|dragon|'
+      r'robot|alien|monster|princess|superhero|'
+      r'house|home|building|castle|palace|tower|'
+      r'church|mosque|temple|school|bridge|stadium|'
+      r'car|truck|bus|motorcycle|bicycle|airplane|'
+      r'helicopter|ship|boat|train|spaceship|'
+      r'flower|rose|tulip|tree|forest|garden|'
+      r'mountain|beach|ocean|river|waterfall|'
+      r'village|city|cityscape|skyline|'
+      r'planet|galaxy|universe|moon|earth|'
+      r'coffee cup|chair|table|watch|shoe|dress|'
+      r'cake|food|fruit|'
+      r'fantasy world|futuristic city|'
+      r'abstract art)\b',
+    );
+
+    if (visualSubjects.hasMatch(prompt)) return true;
+
+    // Recognize explicit visual styles when paired with an image request.
+    final visualStyle = RegExp(
+      r'\b(photorealistic|cinematic|anime-style|anime|'
+      r'digital art|watercolor|oil painting|3d render|'
+      r'pencil sketch|concept art|fantasy illustration)\b',
+    );
+
+    return visualStyle.hasMatch(prompt);
+  }
+
+  Future<void> generateImage() async {
+    if (sending || !mounted) return;
+    await _generateImageFromPrompt(controller.text.trim());
+  }
+
+  Future<void> _generateImageFromPrompt(String prompt) async {
+    if (sending || !mounted) return;
+
+    if (prompt.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Describe the image you want TIVA to create.'),
+        ),
+      );
+      return;
+    }
+
+    if (prompt.length > 2048) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Image prompts must not exceed 2048 characters.'),
+        ),
+      );
+      return;
+    }
+
+    if (_pendingAttachments.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Remove attachments before generating an image.'),
+        ),
+      );
+      return;
+    }
+
+    if (_editingMessageIndex != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Finish editing your message before generating an image.'),
+        ),
+      );
+      return;
+    }
+
+    if (_dictationActive || listening) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Stop voice input before generating an image.'),
+        ),
+      );
+      return;
+    }
+
+    controller.clear();
+
+    late int generationMessageIndex;
+
+    setState(() {
+      if (messages.isEmpty && conversationTitle == 'New conversation') {
+        final clean = prompt.replaceAll(RegExp(r'\s+'), ' ').trim();
+        conversationTitle =
+            clean.length > 30 ? '${clean.substring(0, 30)}…' : clean;
+      }
+
+      messages.add(_ChatMessage(
+        'user',
+        prompt,
+        sentAt: DateTime.now(),
+      ));
+
+      messages.add(_ChatMessage(
+        'assistant',
+        'Creating your image…',
+        sentAt: DateTime.now(),
+        isGeneratingImage: true,
+      ));
+
+      generationMessageIndex = messages.length - 1;
+      sending = true;
+      error = null;
+    });
+
+    _scrollToBottom();
+
+    try {
+      try {
+        await _saveCurrent();
+      } catch (_) {
+        // Generation must continue if local history saving fails.
+      }
+
+      final bytes = await service.generateImage(prompt);
+
+      if (!mounted) return;
+
+      final directory = await getApplicationDocumentsDirectory();
+      final imageDirectory = Directory(
+        '${directory.path}/generated_images',
+      );
+
+      await imageDirectory.create(recursive: true);
+
+      final filename =
+          'tiva_image_${DateTime.now().microsecondsSinceEpoch}.jpg';
+      final imageFile = File('${imageDirectory.path}/$filename');
+
+      await imageFile.writeAsBytes(bytes, flush: true);
+
+      if (!mounted) return;
+
+      setState(() {
+        messages[generationMessageIndex] = _ChatMessage(
+          'assistant',
+          'Generated image',
+          sentAt: DateTime.now(),
+          imagePath: imageFile.path,
+        );
+
+        sending = false;
+        error = null;
+      });
+
+      _scrollToBottom();
+
+      try {
+        await _saveCurrent();
+      } catch (_) {
+        if (mounted) {
+          const warning =
+              'Image generated, but conversation history could not be saved.';
+          setState(() => error = warning);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text(warning)),
+          );
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      final serviceError = e is AiServiceException ? e : null;
+
+      final message = serviceError?.isOffline == true
+          ? 'No internet connection. Check your connection and try again.'
+          : serviceError != null && !serviceError.showOriginalMessage
+              ? 'TIVA could not generate the image. Please try again.'
+              : serviceError?.message ??
+                  'Image generation failed. Please try again.';
+
+      setState(() {
+        messages[generationMessageIndex] = _ChatMessage(
+          'assistant',
+          message,
+          sentAt: DateTime.now(),
+        );
+        sending = false;
+        error = message;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+
+      try {
+        await _saveCurrent();
+      } catch (_) {
+        // Preserve the original generation error.
+      }
+    }
+
+    if (mounted) _scrollToBottom();
+  }
+
   Future<void> send() async {
     if (sending) return;
 
@@ -381,67 +651,47 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
-    Uint8List? imageBytes;
-    String? imageMimeType;
+    final visionAttachments = <_PickedAttachment>[];
 
     if (_pendingAttachments.isNotEmpty) {
-      if (_pendingAttachments.length != 1) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Please send one image at a time for image analysis.'),
-          ),
-        );
-        return;
-      }
-
-      final attachment = _pendingAttachments.single;
-      final extension = (attachment.file.extension ??
-              (attachment.file.name.contains('.')
-                  ? attachment.file.name.split('.').last
-                  : ''))
-          .toLowerCase();
-
-      const imageMimeTypes = {
-        'jpg': 'image/jpeg',
-        'jpeg': 'image/jpeg',
-        'png': 'image/png',
-        'webp': 'image/webp',
+      const imageExtensions = {
+        'jpg', 'jpeg', 'png', 'webp',
       };
 
-      imageMimeType = imageMimeTypes[extension];
+      for (final attachment in _pendingAttachments) {
+        final extension = (attachment.file.extension ??
+                (attachment.file.name.contains('.')
+                    ? attachment.file.name.split('.').last
+                    : ''))
+            .toLowerCase();
 
-      if (imageMimeType == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'TIVA currently analyses JPEG, PNG and WebP images up to 5 MB. '
-              'Other file types are not supported yet.',
+        if (!imageExtensions.contains(extension)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'TIVA image analysis currently supports JPEG, PNG and WebP.',
+              ),
             ),
-          ),
-        );
-        return;
-      }
+          );
+          return;
+        }
 
-      try {
-        imageBytes = attachment.previewBytes ??
-            await attachment.file.readAsBytes();
-      } catch (_) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('TIVA could not read that image. Please try again.'),
-          ),
-        );
-        return;
-      }
+        final knownLength = attachment.file.lengthSync();
+        final length = knownLength ?? await attachment.file.length() ?? 0;
 
-      if (imageBytes.isEmpty ||
-          imageBytes.length > 5 * 1024 * 1024) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Images must be no larger than 5 MB.'),
-          ),
-        );
-        return;
+        if (length <= 0 || length > 5 * 1024 * 1024) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '${attachment.file.name} is empty or exceeds the 5 MB '
+                'per-image limit.',
+              ),
+            ),
+          );
+          return;
+        }
+
+        visionAttachments.add(attachment);
       }
     }
 
@@ -459,6 +709,13 @@ class ChatScreenState extends State<ChatScreen> {
           content: Text('Remove attachments before editing a message.'),
         ),
       );
+      return;
+    }
+
+    if (editingIndex == null &&
+        _pendingAttachments.isEmpty &&
+        _isImageGenerationPrompt(text)) {
+      await _generateImageFromPrompt(text);
       return;
     }
 
@@ -536,13 +793,57 @@ class ChatScreenState extends State<ChatScreen> {
 
       var reply = '';
 
-      if (imageBytes != null && imageMimeType != null) {
-        reply = await service.analyzeImage(
-          imageBytes: imageBytes,
-          mimeType: imageMimeType,
-          prompt: text,
-          mode: mode,
-        );
+      if (visionAttachments.isNotEmpty) {
+        final imageReplies = <String>[];
+
+        for (var index = 0; index < visionAttachments.length; index++) {
+          final attachment = visionAttachments[index];
+          final extension = (attachment.file.extension ??
+                  (attachment.file.name.contains('.')
+                      ? attachment.file.name.split('.').last
+                      : ''))
+              .toLowerCase();
+
+          const imageMimeTypes = {
+            'jpg': 'image/jpeg',
+            'jpeg': 'image/jpeg',
+            'png': 'image/png',
+            'webp': 'image/webp',
+          };
+
+          final mimeType = imageMimeTypes[extension]!;
+
+          final imageBytes = attachment.previewBytes ??
+              await attachment.file.readAsBytes();
+
+          if (imageBytes.isEmpty ||
+              imageBytes.length > 5 * 1024 * 1024) {
+            throw AiServiceException(
+              '${attachment.file.name} exceeds the 5 MB per-image limit.',
+              showOriginalMessage: true,
+            );
+          }
+
+          final imageReply = await service.analyzeImage(
+            imageBytes: imageBytes,
+            mimeType: mimeType,
+            prompt: visionAttachments.length == 1
+                ? text
+                : '$text\\n\\n'
+                    'This is image ${index + 1} of '
+                    '${visionAttachments.length}. Analyse this image '
+                    'as part of the complete image collection.',
+            mode: mode,
+          );
+
+          imageReplies.add(
+            visionAttachments.length == 1
+                ? imageReply
+                : 'Image ${index + 1}:\\n$imageReply',
+          );
+        }
+
+        reply = imageReplies.join('\\n\\n');
 
         if (!mounted) return;
 
@@ -1213,17 +1514,9 @@ class ChatScreenState extends State<ChatScreen> {
     if (sending || _editingMessageIndex != null) return;
 
     try {
-      final remaining = 5 - _pendingAttachments.length;
-
-      if (remaining <= 0) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('You can select up to 5 files.')),
-        );
-        return;
-      }
-
       final selected = await FilePicker.pickFiles(
         type: FileType.any,
+        allowMultiple: true,
         dialogTitle: 'Select files for TIVA',
       );
 
@@ -1233,16 +1526,11 @@ class ChatScreenState extends State<ChatScreen> {
       final rejected = <String>[];
 
       for (final file in selected) {
-        if (additions.length >= remaining) {
-          rejected.add(file.name);
-          continue;
-        }
-
         final knownLength = file.lengthSync();
         final length = knownLength ?? await file.length() ?? 0;
 
-        if (length > 10 * 1024 * 1024) {
-          rejected.add('${file.name} (larger than 10 MB)');
+        if (length > 5 * 1024 * 1024) {
+          rejected.add('${file.name} (larger than 5 MB)');
           continue;
         }
 
@@ -1285,7 +1573,7 @@ class ChatScreenState extends State<ChatScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '${rejected.length} file(s) skipped. Maximum: 5 files, 10 MB each.',
+              '${rejected.length} file(s) skipped. Images must be no larger than 5 MB each.',
             ),
           ),
         );
@@ -1317,7 +1605,7 @@ class ChatScreenState extends State<ChatScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'ATTACHED FILES (${_pendingAttachments.length}/5)',
+            'ATTACHED FILES (${_pendingAttachments.length})',
             style: const TextStyle(
               color: TivaColors.cyan,
               fontSize: 10,
@@ -1534,6 +1822,34 @@ class ChatScreenState extends State<ChatScreen> {
                           isUser: isUser,
                           text: message.content,
                           attachments: message.attachments,
+                          imagePath: message.imagePath,
+                          isGeneratingImage: message.isGeneratingImage,
+                          onShare: message.imagePath == null
+                              ? null
+                              : () async {
+                                  try {
+                                    await SharePlus.instance.share(
+                                      ShareParams(
+                                        files: [
+                                          XFile(
+                                            message.imagePath!,
+                                            mimeType: 'image/jpeg',
+                                          ),
+                                        ],
+                                        text: 'Created with TIVA AI',
+                                        title: 'Share TIVA image',
+                                      ),
+                                    );
+                                  } catch (_) {
+                                    if (mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(
+                                          content: Text('Could not share this image.'),
+                                        ),
+                                      );
+                                    }
+                                  }
+                                },
                           onLongPress: isUser
                               ? () => _showUserMessageActions(index)
                               : null,
@@ -1653,6 +1969,14 @@ class ChatScreenState extends State<ChatScreen> {
                 Row(
                   children: [
                     const Spacer(),
+                    IconButton(
+                      tooltip: 'Generate image',
+                      onPressed: sending ? null : generateImage,
+                      icon: const Icon(
+                        Icons.image_outlined,
+                        color: TivaColors.mint,
+                      ),
+                    ),
                     IconButton(
                       tooltip: listening ? 'Stop listening' : 'Voice input',
                       onPressed: sending ? null : toggleListening,
@@ -1870,6 +2194,9 @@ class _Bubble extends StatelessWidget {
   final bool isUser;
   final String text;
   final List<Map<String, String>> attachments;
+  final String? imagePath;
+  final bool isGeneratingImage;
+  final VoidCallback? onShare;
   final VoidCallback? onLongPress;
   final bool selectable;
   final VoidCallback? onCopy;
@@ -1881,6 +2208,9 @@ class _Bubble extends StatelessWidget {
     required this.isUser,
     required this.text,
     this.attachments = const [],
+    this.imagePath,
+    this.isGeneratingImage = false,
+    this.onShare,
     this.onLongPress,
     this.selectable = false,
     this.onCopy,
@@ -1961,6 +2291,78 @@ class _Bubble extends StatelessWidget {
                   }).toList(),
                 ),
               ),
+            if (isGeneratingImage)
+              Container(
+                width: 300,
+                constraints: const BoxConstraints(minHeight: 190),
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  color: TivaColors.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: TivaColors.mint.withValues(alpha: .35),
+                  ),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const SizedBox(
+                      width: 38,
+                      height: 38,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 3,
+                        color: TivaColors.mint,
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    const Text(
+                      'Creating your image…',
+                      style: TextStyle(
+                        color: TivaColors.text,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'TIVA is bringing your idea to life.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: TivaColors.muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (imagePath != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Image.file(
+                    File(imagePath!),
+                    width: 300,
+                    height: 300,
+                    fit: BoxFit.contain,
+                    errorBuilder: (context, error, stackTrace) {
+                      return Container(
+                        width: 260,
+                        height: 100,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: TivaColors.surface,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: const Text(
+                          'Generated image file unavailable',
+                          style: TextStyle(color: TivaColors.muted),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
             if (isUser && selectable)
               SelectableText(
                 text,
@@ -1983,6 +2385,19 @@ class _Bubble extends StatelessWidget {
               _MarkdownContent(
                 text: text,
                 onCopyCode: onCopyCode,
+              ),
+            if (!isUser && onShare != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: TextButton.icon(
+                  onPressed: onShare,
+                  icon: const Icon(Icons.share_rounded, size: 17),
+                  label: const Text('Share image'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: TivaColors.mint,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
               ),
             if (!isUser && onCopy != null && onSpeak != null) ...[
               const SizedBox(height: 7),

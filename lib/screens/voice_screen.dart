@@ -78,7 +78,10 @@ final List<Map<String, String>> voiceMessages = [];
         });
       }
 
-      _scheduleLiveRestart();
+      _scheduleLiveRestart(
+        responseControl: liveVoice.hasActiveResponse &&
+            !liveVoice.isResponsePaused,
+      );
     };
 
     voice.onRecognitionStatus = (status) {
@@ -86,13 +89,16 @@ final List<Map<String, String>> voiceMessages = [];
           !mounted ||
           !liveConversation ||
           _microphoneMuted ||
-          _liveTurnSubmitted ||
+          (_liveTurnSubmitted && !liveVoice.hasActiveResponse) ||
           _liveFinalizing) {
         return;
       }
 
       _commitLiveCurrent();
-      _scheduleLiveRestart();
+      _scheduleLiveRestart(
+        responseControl: liveVoice.hasActiveResponse &&
+            !liveVoice.isResponsePaused,
+      );
     };
 
     _orbController = AnimationController(
@@ -240,9 +246,12 @@ final List<Map<String, String>> voiceMessages = [];
         break;
 
       case 'playback.paused':
+        _liveTurnSubmitted = false;
+        _liveSpeechNotified = false;
         setState(() {
           state = VoiceState.listening;
         });
+        _scheduleLiveRestart();
         break;
 
       case 'playback.resumed':
@@ -250,6 +259,7 @@ final List<Map<String, String>> voiceMessages = [];
           state = VoiceState.speaking;
           error = null;
         });
+        _scheduleLiveRestart(responseControl: true);
         break;
 
       case 'microphone.stopped':
@@ -286,6 +296,7 @@ final List<Map<String, String>> voiceMessages = [];
           state = VoiceState.thinking;
           reply = '';
         });
+        _scheduleLiveRestart(responseControl: true);
         break;
 
       case 'audio.playing':
@@ -295,22 +306,42 @@ final List<Map<String, String>> voiceMessages = [];
         break;
 
       case 'response.completed':
+        // Generation is complete, but audio playback may still be active.
         setState(() {
-          state = VoiceState.listening;
+          state = VoiceState.speaking;
           soundLevel = 0;
         });
         break;
 
+      case 'response.playback_completed':
       case 'response.cancelled':
       case 'playback.interrupted':
+        _liveTurnSubmitted = false;
+        _liveSpeechNotified = false;
         setState(() {
           state = VoiceState.listening;
+          soundLevel = 0;
         });
+        _scheduleLiveRestart();
+        break;
+
+      case 'response.error':
+        _liveTurnSubmitted = false;
+        _liveSpeechNotified = false;
+        final message = event['message'];
+        setState(() {
+          error = message is String
+              ? message
+              : 'TIVA could not complete the response.';
+          state = liveVoice.isConnected && !_microphoneMuted
+              ? VoiceState.listening
+              : VoiceState.idle;
+        });
+        _scheduleLiveRestart();
         break;
 
       case 'error':
       case 'voice.error':
-      case 'response.error':
         final message = event['message'];
         setState(() {
           error = message is String
@@ -389,7 +420,7 @@ final List<Map<String, String>> voiceMessages = [];
 
     if (!liveConversation ||
         _microphoneMuted ||
-        _liveTurnSubmitted ||
+        (_liveTurnSubmitted && !liveVoice.hasActiveResponse) ||
         _liveFinalizing) {
       return;
     }
@@ -400,7 +431,7 @@ final List<Map<String, String>> voiceMessages = [];
         if (!mounted ||
             !liveConversation ||
             _microphoneMuted ||
-            _liveTurnSubmitted ||
+            (_liveTurnSubmitted && !liveVoice.hasActiveResponse) ||
             _liveFinalizing) {
           return;
         }
@@ -453,8 +484,10 @@ final List<Map<String, String>> voiceMessages = [];
           state = VoiceState.thinking;
         });
 
+        var submissionSucceeded = false;
         try {
           await liveVoice.submitTranscript(completeMessage);
+          submissionSucceeded = true;
         } catch (e) {
           draftController.text = completeMessage;
 
@@ -467,22 +500,22 @@ final List<Map<String, String>> voiceMessages = [];
         } finally {
           _liveFinalizing = false;
 
-          if (mounted && liveConversation && !_microphoneMuted) {
-            _liveRestartTimer?.cancel();
-            _liveRestartTimer = Timer(
-              const Duration(milliseconds: 500),
-              () {
-                if (!mounted ||
-                    !liveConversation ||
-                    _microphoneMuted ||
-                    _liveFinalizing) {
-                  return;
-                }
-
-                _liveTurnSubmitted = false;
-                _liveSpeechNotified = false;
-                unawaited(listenForLiveTurn());
-              },
+          // A successful send is not proof that TIVA has finished playback.
+          if (!submissionSucceeded &&
+              mounted &&
+              liveConversation &&
+              !_microphoneMuted) {
+            _liveTurnSubmitted = false;
+            _liveSpeechNotified = false;
+            _scheduleLiveRestart();
+          } else if (submissionSucceeded &&
+              liveVoice.hasActiveResponse &&
+              mounted &&
+              liveConversation &&
+              !_microphoneMuted) {
+            _liveSpeechNotified = false;
+            _scheduleLiveRestart(
+              responseControl: !liveVoice.isResponsePaused,
             );
           }
         }
@@ -490,11 +523,12 @@ final List<Map<String, String>> voiceMessages = [];
     );
   }
 
-  void _scheduleLiveRestart() {
+  void _scheduleLiveRestart({bool responseControl = false}) {
     if (!mounted ||
         !liveConversation ||
         _microphoneMuted ||
-        _liveTurnSubmitted ||
+        (_liveTurnSubmitted &&
+            !(responseControl && liveVoice.hasActiveResponse)) ||
         _liveFinalizing) {
       return;
     }
@@ -507,7 +541,8 @@ final List<Map<String, String>> voiceMessages = [];
         if (!mounted ||
             !liveConversation ||
             _microphoneMuted ||
-            _liveTurnSubmitted ||
+            (_liveTurnSubmitted &&
+                !(responseControl && liveVoice.hasActiveResponse)) ||
             _liveFinalizing) {
           return;
         }
@@ -518,22 +553,26 @@ final List<Map<String, String>> voiceMessages = [];
         if (!mounted ||
             !liveConversation ||
             _microphoneMuted ||
-            _liveTurnSubmitted ||
+            (_liveTurnSubmitted &&
+                !(responseControl && liveVoice.hasActiveResponse)) ||
             _liveFinalizing) {
           return;
         }
 
         _liveSpeechNotified = false;
-        await listenForLiveTurn();
+        await listenForLiveTurn(allowResponseControl: responseControl);
       },
     );
   }
 
-  Future<void> listenForLiveTurn() async {
+  Future<void> listenForLiveTurn({
+    bool allowResponseControl = false,
+  }) async {
     if (!mounted ||
         !liveConversation ||
         _microphoneMuted ||
-        _liveTurnSubmitted ||
+        (_liveTurnSubmitted &&
+            !(allowResponseControl && liveVoice.hasActiveResponse)) ||
         _liveFinalizing) {
       return;
     }
@@ -545,7 +584,11 @@ final List<Map<String, String>> voiceMessages = [];
 
     if (mounted) {
       setState(() {
-        state = VoiceState.listening;
+        state = allowResponseControl &&
+                liveVoice.hasActiveResponse &&
+                !liveVoice.isResponsePaused
+            ? VoiceState.speaking
+            : VoiceState.listening;
         transcript = _combinedLiveTranscript();
         soundLevel = 0;
         error = null;
@@ -558,7 +601,7 @@ final List<Map<String, String>> voiceMessages = [];
           if (!mounted ||
               !liveConversation ||
               _microphoneMuted ||
-              _liveTurnSubmitted ||
+              (_liveTurnSubmitted && !liveVoice.hasActiveResponse) ||
               generation != _liveListenGeneration) {
             return;
           }
@@ -579,7 +622,7 @@ final List<Map<String, String>> voiceMessages = [];
 
             if (!isFinal || !pauseCommand.hasMatch(clean)) {
               if (isFinal) {
-                _scheduleLiveRestart();
+                _scheduleLiveRestart(responseControl: true);
               }
               return;
             }
@@ -608,8 +651,11 @@ final List<Map<String, String>> voiceMessages = [];
             });
           }
 
-          if (isFinal && !_liveFinalizing) {
-            _scheduleLiveRestart();
+          if (isFinal && !_liveFinalizing && !responseInProgress) {
+            _scheduleLiveRestart(
+              responseControl: liveVoice.hasActiveResponse &&
+                  !liveVoice.isResponsePaused,
+            );
           }
         },
         continuous: true,

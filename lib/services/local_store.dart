@@ -21,6 +21,8 @@ class LocalStore {
                 .map((m) => <String, dynamic>{
                       'role': m['role']?.toString() ?? '',
                       'content': m['content']?.toString() ?? '',
+                      if (m['imagePath'] is String)
+                        'imagePath': m['imagePath'],
                       if (m['sentAt'] is String) 'sentAt': m['sentAt'],
                       if (m['attachments'] is List)
                         'attachments': (m['attachments'] as List)
@@ -32,7 +34,11 @@ class LocalStore {
                             .where((a) => a['name']!.isNotEmpty)
                             .toList(),
                     })
-                .where((m) => (m['role'] == 'user' || m['role'] == 'assistant') && m['content']!.isNotEmpty)
+                .where((m) =>
+                    (m['role'] == 'user' || m['role'] == 'assistant') &&
+                    (m['content']!.isNotEmpty ||
+                        (m['imagePath'] is String &&
+                            (m['imagePath'] as String).isNotEmpty)))
                 .toList();
             return <String, dynamic>{
               'id': entry['id']?.toString() ?? '',
