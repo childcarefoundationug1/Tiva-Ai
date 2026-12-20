@@ -33,18 +33,32 @@ export async function executeTivaAgent(
     ? createWorkersAiStreamingRunner(env.AI)
     : undefined;
   const wikipediaSearch = createWikimediaResearchTool();
-  const { createCalculatorTool } = await import("./calculator.mjs");
+  const [
+    { createCalculatorTool },
+    { createStatisticsTool },
+    { createEquationSolverTool }
+  ] = await Promise.all([
+    import("./calculator.mjs"),
+    import("./statistics.mjs"),
+    import("./equation-solver.mjs")
+  ]);
 
   const tools = {
     wikipedia_search: wikipediaSearch,
-    calculator: createCalculatorTool()
+    calculator: createCalculatorTool(),
+    statistics: createStatisticsTool(),
+    equation_solver: createEquationSolverTool()
   };
 
   const toolDescriptions = {
     wikipedia_search:
       "Search Wikipedia for factual background research. Returns up to five article titles, summaries and source links.",
     calculator:
-      "Perform accurate arithmetic calculations. Input must be an object with an expression string. Supports addition, subtraction, multiplication, division, modulo, powers using ^, and parentheses. Use this tool for non-trivial numerical calculations. Explain the mathematical method in the final answer."
+      "Perform accurate arithmetic and scientific calculations. Input: an object with an expression string. Supports arithmetic operators, modulo, powers using ^, parentheses, constants pi and e, and functions including sqrt, abs, sin, cos, tan, asin, acos, atan, ln, log, exp, floor, ceil, round, min and max. Use for numerical expressions, scientific calculations, trigonometry and logarithms. Do not estimate results when this tool can calculate them.",
+    statistics:
+      "Calculate descriptive statistics for a dataset. Input: an object containing a values array of 1 to 1000 finite numbers. Returns count, sum, mean, median, modes, minimum, maximum, range, population variance and standard deviation, and sample variance and standard deviation. Use this tool whenever the user asks to analyse a numerical dataset.",
+    equation_solver:
+      "Solve linear or quadratic equations in the form ax² + bx + c = 0. Input: an object with finite numeric coefficients a, b and c. Handles linear equations, quadratic equations, repeated roots, complex roots, and degenerate cases. Use this tool to solve equations rather than guessing roots."
   };
 
   if (

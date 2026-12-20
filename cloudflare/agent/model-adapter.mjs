@@ -108,6 +108,25 @@ function createSystemPrompt(tools, maxSteps) {
           ""
         ]
       : []),
+    ...(tools.some(tool => tool.name === "statistics")
+      ? [
+          "STATISTICS TOOL:",
+          "Use the statistics tool for numerical datasets instead of calculating descriptive statistics by hand.",
+          "Pass the complete dataset in the values array. Distinguish population statistics from sample statistics.",
+          "Explain the relevant statistical measures and interpret the results accurately.",
+          ""
+        ]
+      : []),
+    ...(tools.some(tool => tool.name === "equation_solver")
+      ? [
+          "EQUATION SOLVER:",
+          "Use the equation solver for linear and quadratic equations expressible as ax² + bx + c = 0.",
+          "Identify the coefficients correctly, including zero coefficients.",
+          "Report real roots, complex roots, repeated roots or degenerate cases accurately.",
+          "Verify that the reported solutions satisfy the original equation when appropriate.",
+          ""
+        ]
+      : []),
     ...(tools.some(tool =>
       tool.name === "wikipedia_search" || tool.name === "web_search"
     )

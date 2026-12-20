@@ -19,18 +19,14 @@ void main() {
 
     test('converts the example pH equation naturally', () {
       expect(
-        TivaSpeechNormalizer.normalize(
-          r'$pH = -\log(0.01) = 2$',
-        ),
+        TivaSpeechNormalizer.normalize(r'$pH = -\log(0.01) = 2$'),
         'pH equals negative log of 0 point zero one equals 2',
       );
     });
 
     test('removes numbered and unordered list markers', () {
       expect(
-        TivaSpeechNormalizer.normalize(
-          '1. First point\n- Second point',
-        ),
+        TivaSpeechNormalizer.normalize('1. First point\n- Second point'),
         'First point Second point',
       );
     });
@@ -59,17 +55,12 @@ void main() {
     });
 
     test('converts common mathematical operators', () {
-      expect(
-        TivaSpeechNormalizer.normalize('2 × 3 = 6'),
-        '2 times 3 equals 6',
-      );
+      expect(TivaSpeechNormalizer.normalize('2 × 3 = 6'), '2 times 3 equals 6');
     });
 
     test('preserves ordinary sentences', () {
       expect(
-        TivaSpeechNormalizer.normalize(
-          'Water is neutral at pH seven.',
-        ),
+        TivaSpeechNormalizer.normalize('Water is neutral at pH seven.'),
         'Water is neutral at pH seven.',
       );
     });

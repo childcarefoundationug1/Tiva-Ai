@@ -902,6 +902,179 @@ test("Vision endpoint rejects an image larger than 5 MiB", async () => {
   assert.equal(response.status, 400);
 });
 
+
+const TEST_GENERATED_JPEG = Buffer.from([
+  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10,
+  0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+  0xff, 0xd9
+]);
+
+function makeImageGenerationBody(overrides = {}) {
+  return {
+    prompt: "A cinematic forest landscape at sunrise",
+    steps: 4,
+    ...overrides
+  };
+}
+
+test("Image generation rejects missing Firebase authentication", async () => {
+  const response = await invoke({
+    path: "/v1/images/generate",
+    token: null,
+    body: makeImageGenerationBody()
+  });
+
+  assert.equal(response.status, 401);
+});
+
+test("Image generation fails closed without the AI binding", async () => {
+  const response = await invoke({
+    path: "/v1/images/generate",
+    body: makeImageGenerationBody(),
+    includeAI: false
+  });
+
+  assert.equal(response.status, 503);
+});
+
+test("Image generation rejects malformed JSON", async () => {
+  const response = await invoke({
+    path: "/v1/images/generate",
+    rawBody: "{invalid-json"
+  });
+
+  assert.equal(response.status, 400);
+});
+
+test("Image generation rejects an empty prompt", async () => {
+  const response = await invoke({
+    path: "/v1/images/generate",
+    body: makeImageGenerationBody({ prompt: "   " })
+  });
+
+  assert.equal(response.status, 400);
+});
+
+test("Image generation rejects prompts exceeding 2048 characters", async () => {
+  const response = await invoke({
+    path: "/v1/images/generate",
+    body: makeImageGenerationBody({
+      prompt: "A".repeat(2049)
+    })
+  });
+
+  assert.equal(response.status, 400);
+});
+
+test("Image generation rejects invalid steps", async () => {
+  for (const steps of [0, 9, 1.5, "4", null]) {
+    const response = await invoke({
+      path: "/v1/images/generate",
+      body: makeImageGenerationBody({ steps })
+    });
+
+    assert.equal(response.status, 400, `Unexpected result for steps=${steps}`);
+  }
+});
+
+test("Image generation invokes FLUX and returns JPEG bytes", async () => {
+  let receivedModel;
+  let receivedInput;
+
+  const response = await invoke({
+    path: "/v1/images/generate",
+    body: makeImageGenerationBody(),
+    aiRun: async (model, input) => {
+      receivedModel = model;
+      receivedInput = input;
+
+      return {
+        image: TEST_GENERATED_JPEG.toString("base64")
+      };
+    }
+  });
+
+  const bytes = new Uint8Array(await response.arrayBuffer());
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "image/jpeg");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(
+    receivedModel,
+    "@cf/black-forest-labs/flux-1-schnell"
+  );
+  assert.deepEqual(receivedInput, {
+    prompt: "A cinematic forest landscape at sunrise",
+    steps: 4
+  });
+  assert.deepEqual(Buffer.from(bytes), TEST_GENERATED_JPEG);
+});
+
+test("Image generation trims the prompt and accepts valid step counts", async () => {
+  let receivedInput;
+
+  const response = await invoke({
+    path: "/v1/images/generate",
+    body: makeImageGenerationBody({
+      prompt: "  A futuristic city  ",
+      steps: 8
+    }),
+    aiRun: async (_model, input) => {
+      receivedInput = input;
+      return { image: TEST_GENERATED_JPEG.toString("base64") };
+    }
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(receivedInput, {
+    prompt: "A futuristic city",
+    steps: 8
+  });
+});
+
+test("Image generation hides provider failures behind a safe error", async () => {
+  const response = await invoke({
+    path: "/v1/images/generate",
+    body: makeImageGenerationBody(),
+    aiRun: async () => {
+      throw new Error("private provider failure");
+    }
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 502);
+  assert.equal(data.success, false);
+  assert.match(data.error, /could not generate this image/i);
+  assert.doesNotMatch(data.error, /private provider failure/i);
+});
+
+test("Image generation rejects malformed model output", async () => {
+  const response = await invoke({
+    path: "/v1/images/generate",
+    body: makeImageGenerationBody(),
+    aiRun: async () => ({ image: "not-valid-image-data" })
+  });
+
+  const data = await response.json();
+
+  assert.equal(response.status, 502);
+  assert.equal(data.success, false);
+});
+
+test("Image generation rejects non-JPEG model output", async () => {
+  const response = await invoke({
+    path: "/v1/images/generate",
+    body: makeImageGenerationBody(),
+    aiRun: async () => ({
+      image: Buffer.from("not a JPEG").toString("base64")
+    })
+  });
+
+  assert.equal(response.status, 502);
+});
+
 test("TTS endpoint rejects missing Firebase authentication", async () => {
   const response = await invoke({
     path: "/v1/tts",

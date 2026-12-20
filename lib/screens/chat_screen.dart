@@ -1,9 +1,13 @@
 import 'dart:typed_data';
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
+
 import '../theme/tiva_theme.dart';
 import '../services/ai_service.dart';
 import '../services/tiva_notification_service.dart';
@@ -19,12 +23,16 @@ class _ChatMessage {
   final String content;
   final List<Map<String, String>> attachments;
   final DateTime? sentAt;
+  final String? imagePath;
+  final bool isGeneratingImage;
 
   const _ChatMessage(
     this.role,
     this.content, {
     this.attachments = const [],
     this.sentAt,
+    this.imagePath,
+    this.isGeneratingImage = false,
   });
 }
 
@@ -32,19 +40,13 @@ class _PickedAttachment {
   final PlatformFile file;
   final Uint8List? previewBytes;
 
-  const _PickedAttachment({
-    required this.file,
-    this.previewBytes,
-  });
+  const _PickedAttachment({required this.file, this.previewBytes});
 }
 
 class ChatScreen extends StatefulWidget {
   final VoidCallback? onAddAction;
 
-  const ChatScreen({
-    super.key,
-    this.onAddAction,
-  });
+  const ChatScreen({super.key, this.onAddAction});
   @override
   ChatScreenState createState() => ChatScreenState();
 }
@@ -112,8 +114,7 @@ class ChatScreenState extends State<ChatScreen> {
     final oldLower = oldText.toLowerCase();
     final newLower = newText.toLowerCase();
 
-    if (oldLower == newLower ||
-        oldLower.endsWith(' $newLower')) {
+    if (oldLower == newLower || oldLower.endsWith(' $newLower')) {
       return oldText;
     }
 
@@ -138,12 +139,8 @@ class ChatScreenState extends State<ChatScreen> {
       }
     }
 
-    return [
-      oldText,
-      ...newWords.skip(overlap),
-    ].join(' ');
+    return [oldText, ...newWords.skip(overlap)].join(' ');
   }
-
 
   Future<void> _restoreConversations() async {
     final saved = await store.loadConversations();
@@ -166,24 +163,31 @@ class ChatScreenState extends State<ChatScreen> {
     messages
       ..clear()
       ..addAll(
-        (item['messages'] as List? ?? const [])
-            .whereType<Map>()
-            .map((m) {
-          final savedAttachments =
-              (m['attachments'] as List? ?? const [])
-                  .whereType<Map>()
-                  .map((a) => <String, String>{
-                        'name': a['name']?.toString() ?? '',
-                        'extension': a['extension']?.toString() ?? '',
-                      })
-                  .where((a) => a['name']!.isNotEmpty)
-                  .toList();
+        (item['messages'] as List? ?? const []).whereType<Map>().map((m) {
+          final savedAttachments = (m['attachments'] as List? ?? const [])
+              .whereType<Map>()
+              .map(
+                (a) => <String, String>{
+                  'name': a['name']?.toString() ?? '',
+                  'extension': a['extension']?.toString() ?? '',
+                },
+              )
+              .where((a) => a['name']!.isNotEmpty)
+              .toList();
+
+          final savedContent = m['content']?.toString() ?? '';
+          final wasGeneratingImage =
+              savedContent == 'Creating your image…' && m['imagePath'] == null;
 
           return _ChatMessage(
             m['role']?.toString() ?? '',
-            m['content']?.toString() ?? '',
+            wasGeneratingImage
+                ? 'Image generation was interrupted. Please try again.'
+                : savedContent,
             attachments: savedAttachments,
             sentAt: DateTime.tryParse(m['sentAt']?.toString() ?? ''),
+            imagePath: m['imagePath']?.toString(),
+            isGeneratingImage: false,
           );
         }),
       );
@@ -195,12 +199,17 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _saveCurrent() async {
-    final payload = messages.map((m) => <String, dynamic>{
-      'role': m.role,
-      'content': m.content,
-      if (m.sentAt != null) 'sentAt': m.sentAt!.toIso8601String(),
-      if (m.attachments.isNotEmpty) 'attachments': m.attachments,
-    }).toList();
+    final payload = messages
+        .map(
+          (m) => <String, dynamic>{
+            'role': m.role,
+            'content': m.content,
+            if (m.sentAt != null) 'sentAt': m.sentAt!.toIso8601String(),
+            if (m.attachments.isNotEmpty) 'attachments': m.attachments,
+            if (m.imagePath != null) 'imagePath': m.imagePath,
+          },
+        )
+        .toList();
     if (payload.isEmpty) return;
     await store.saveConversation(conversationId, conversationTitle, payload);
     await _refreshConversations();
@@ -225,7 +234,10 @@ class ChatScreenState extends State<ChatScreen> {
     String? note;
     for (final trigger in triggers) {
       final at = lower.indexOf(trigger);
-      if (at >= 0) { note = text.substring(at + trigger.length).trim(); break; }
+      if (at >= 0) {
+        note = text.substring(at + trigger.length).trim();
+        break;
+      }
     }
     if (note == null || note.isEmpty || !mounted) return false;
     final accepted = await showDialog<bool>(
@@ -235,12 +247,21 @@ class ChatScreenState extends State<ChatScreen> {
         title: const Text('Save this to TIVA memory?'),
         content: Text('TIVA can keep this note on your device:\n\n“$note”'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not now')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Save note')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Not now'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Save note'),
+          ),
         ],
       ),
     );
-    if (accepted == true) { await store.addMemory(note); return true; }
+    if (accepted == true) {
+      await store.addMemory(note);
+      return true;
+    }
     return false;
   }
 
@@ -341,6 +362,256 @@ class ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  bool _isImageGenerationPrompt(String value) {
+    final prompt = value.trim().toLowerCase();
+    if (prompt.isEmpty) return false;
+
+    // Keep ordinary informational questions in normal chat.
+    if (RegExp(r'^(how|what|why|when|where|explain|describe|tell me about)\b')
+        .hasMatch(prompt)) {
+      return false;
+    }
+
+    // Recognize direct image-generation instructions.
+    final directAction = RegExp(
+      r'^(?:(?:hey\s+tiva|tiva[,]?)\s+)?'
+      r'(?:(?:please)\s+)?'
+      r'(?:(?:can|could|would)\s+you\s+)?'
+      r'(?:(?:please)\s+)?'
+      r'(create|generate|make|draw|paint|illustrate|design|render)\b',
+    );
+
+    if (!directAction.hasMatch(prompt)) return false;
+
+    // Drawing, painting and illustrating explicitly request visual output.
+    if (RegExp(r'\b(draw|paint|illustrate)\b').hasMatch(prompt)) {
+      return true;
+    }
+
+    // Explicit image formats and visual-production terminology.
+    final imageTerms = RegExp(
+      r'\b(image|picture|photo|photograph|portrait|illustration|'
+      r'artwork|wallpaper|logo|icon|poster|drawing|visual|'
+      r'landscape|sunset|sunrise|cityscape|character|'
+      r'anime|watercolor|sketch|render|graphic|banner|'
+      r'background|cover art|album cover|thumbnail)\b',
+    );
+
+    if (imageTerms.hasMatch(prompt)) return true;
+
+    // Keep ordinary documents and planning requests in normal chat.
+    final nonVisualRequests = RegExp(
+      r'\b(timetable|schedule|business plan|study plan|garden plan|lesson plan|'
+      r'meal plan|report|essay|resume|spreadsheet|budget|code|'
+      r'table of data)\b',
+    );
+
+    if (nonVisualRequests.hasMatch(prompt)) return false;
+
+    // Recognize visual subjects in natural prompts such as
+    // "Create a beautiful cat sitting in a garden".
+    final visualSubjects = RegExp(
+      r'\b(cat|kitten|dog|puppy|lion|tiger|elephant|'
+      r'giraffe|zebra|horse|bird|eagle|parrot|butterfly|'
+      r'fish|dolphin|whale|rabbit|wolf|fox|bear|deer|'
+      r'person|people|man|woman|boy|girl|baby|child|'
+      r'king|queen|warrior|hero|villain|angel|dragon|'
+      r'robot|alien|monster|princess|superhero|'
+      r'house|home|building|castle|palace|tower|'
+      r'church|mosque|temple|school|bridge|stadium|'
+      r'car|truck|bus|motorcycle|bicycle|airplane|'
+      r'helicopter|ship|boat|train|spaceship|'
+      r'flower|rose|tulip|tree|forest|garden|'
+      r'mountain|beach|ocean|river|waterfall|'
+      r'village|city|cityscape|skyline|'
+      r'planet|galaxy|universe|moon|earth|'
+      r'coffee cup|chair|table|watch|shoe|dress|'
+      r'cake|food|fruit|'
+      r'fantasy world|futuristic city|'
+      r'abstract art)\b',
+    );
+
+    if (visualSubjects.hasMatch(prompt)) return true;
+
+    // Recognize explicit visual styles when paired with an image request.
+    final visualStyle = RegExp(
+      r'\b(photorealistic|cinematic|anime-style|anime|'
+      r'digital art|watercolor|oil painting|3d render|'
+      r'pencil sketch|concept art|fantasy illustration)\b',
+    );
+
+    return visualStyle.hasMatch(prompt);
+  }
+
+  Future<void> generateImage() async {
+    if (sending || !mounted) return;
+    await _generateImageFromPrompt(controller.text.trim());
+  }
+
+  Future<void> _generateImageFromPrompt(String prompt) async {
+    if (sending || !mounted) return;
+
+    if (prompt.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Describe the image you want TIVA to create.'),
+        ),
+      );
+      return;
+    }
+
+    if (prompt.length > 2048) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Image prompts must not exceed 2048 characters.'),
+        ),
+      );
+      return;
+    }
+
+    if (_pendingAttachments.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Remove attachments before generating an image.'),
+        ),
+      );
+      return;
+    }
+
+    if (_editingMessageIndex != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Finish editing your message before generating an image.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (_dictationActive || listening) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Stop voice input before generating an image.'),
+        ),
+      );
+      return;
+    }
+
+    controller.clear();
+
+    late int generationMessageIndex;
+
+    setState(() {
+      if (messages.isEmpty && conversationTitle == 'New conversation') {
+        final clean = prompt.replaceAll(RegExp(r'\s+'), ' ').trim();
+        conversationTitle = clean.length > 30
+            ? '${clean.substring(0, 30)}…'
+            : clean;
+      }
+
+      messages.add(_ChatMessage('user', prompt, sentAt: DateTime.now()));
+
+      messages.add(
+        _ChatMessage(
+          'assistant',
+          'Creating your image…',
+          sentAt: DateTime.now(),
+          isGeneratingImage: true,
+        ),
+      );
+
+      generationMessageIndex = messages.length - 1;
+      sending = true;
+      error = null;
+    });
+
+    _scrollToBottom();
+
+    try {
+      try {
+        await _saveCurrent();
+      } catch (_) {
+        // Generation must continue if local history saving fails.
+      }
+
+      final bytes = await service.generateImage(prompt);
+
+      if (!mounted) return;
+
+      final directory = await getApplicationDocumentsDirectory();
+      final imageDirectory = Directory('${directory.path}/generated_images');
+
+      await imageDirectory.create(recursive: true);
+
+      final filename =
+          'tiva_image_${DateTime.now().microsecondsSinceEpoch}.jpg';
+      final imageFile = File('${imageDirectory.path}/$filename');
+
+      await imageFile.writeAsBytes(bytes, flush: true);
+
+      if (!mounted) return;
+
+      setState(() {
+        messages[generationMessageIndex] = _ChatMessage(
+          'assistant',
+          'Generated image',
+          sentAt: DateTime.now(),
+          imagePath: imageFile.path,
+        );
+
+        sending = false;
+        error = null;
+      });
+
+      _scrollToBottom();
+
+      try {
+        await _saveCurrent();
+      } catch (_) {
+        if (mounted) {
+          const warning =
+              'Image generated, but conversation history could not be saved.';
+          setState(() => error = warning);
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text(warning)));
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      final serviceError = e is AiServiceException ? e : null;
+
+      final message = serviceError?.isOffline == true
+          ? 'No internet connection. Check your connection and try again.'
+          : serviceError != null && !serviceError.showOriginalMessage
+          ? 'TIVA could not generate the image. Please try again.'
+          : serviceError?.message ??
+                'Image generation failed. Please try again.';
+
+      setState(() {
+        messages[generationMessageIndex] = _ChatMessage(
+          'assistant',
+          message,
+          sentAt: DateTime.now(),
+        );
+        sending = false;
+        error = message;
+      });
+
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+
+      try {
+        await _saveCurrent();
+      } catch (_) {
+        // Preserve the original generation error.
+      }
+    }
+
+    if (mounted) _scrollToBottom();
+  }
+
   Future<void> send() async {
     if (sending) return;
 
@@ -381,67 +652,46 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
-    Uint8List? imageBytes;
-    String? imageMimeType;
+    final visionAttachments = <_PickedAttachment>[];
 
     if (_pendingAttachments.isNotEmpty) {
-      if (_pendingAttachments.length != 1) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Please send one image at a time for image analysis.'),
-          ),
-        );
-        return;
-      }
+      const imageExtensions = {'jpg', 'jpeg', 'png', 'webp'};
 
-      final attachment = _pendingAttachments.single;
-      final extension = (attachment.file.extension ??
-              (attachment.file.name.contains('.')
-                  ? attachment.file.name.split('.').last
-                  : ''))
-          .toLowerCase();
+      for (final attachment in _pendingAttachments) {
+        final extension =
+            (attachment.file.extension ??
+                    (attachment.file.name.contains('.')
+                        ? attachment.file.name.split('.').last
+                        : ''))
+                .toLowerCase();
 
-      const imageMimeTypes = {
-        'jpg': 'image/jpeg',
-        'jpeg': 'image/jpeg',
-        'png': 'image/png',
-        'webp': 'image/webp',
-      };
-
-      imageMimeType = imageMimeTypes[extension];
-
-      if (imageMimeType == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'TIVA currently analyses JPEG, PNG and WebP images up to 5 MB. '
-              'Other file types are not supported yet.',
+        if (!imageExtensions.contains(extension)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'TIVA image analysis currently supports JPEG, PNG and WebP.',
+              ),
             ),
-          ),
-        );
-        return;
-      }
+          );
+          return;
+        }
 
-      try {
-        imageBytes = attachment.previewBytes ??
-            await attachment.file.readAsBytes();
-      } catch (_) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('TIVA could not read that image. Please try again.'),
-          ),
-        );
-        return;
-      }
+        final knownLength = attachment.file.lengthSync();
+        final length = knownLength ?? await attachment.file.length() ?? 0;
 
-      if (imageBytes.isEmpty ||
-          imageBytes.length > 5 * 1024 * 1024) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Images must be no larger than 5 MB.'),
-          ),
-        );
-        return;
+        if (length <= 0 || length > 5 * 1024 * 1024) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '${attachment.file.name} is empty or exceeds the 5 MB '
+                'per-image limit.',
+              ),
+            ),
+          );
+          return;
+        }
+
+        visionAttachments.add(attachment);
       }
     }
 
@@ -462,9 +712,17 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
+    if (editingIndex == null &&
+        _pendingAttachments.isEmpty &&
+        _isImageGenerationPrompt(text)) {
+      await _generateImageFromPrompt(text);
+      return;
+    }
+
     final attachmentMetadata = _pendingAttachments.map((item) {
       final name = item.file.name;
-      final extension = item.file.extension ??
+      final extension =
+          item.file.extension ??
           (name.contains('.') ? name.split('.').last : '');
       return <String, String>{
         'name': name,
@@ -481,8 +739,7 @@ class ChatScreenState extends State<ChatScreen> {
       try {
         await _confirmMemory(text);
       } catch (_) {
-        localWarning =
-            'Your message can still be sent, but the memory note could not be saved.';
+        localWarning = 'Your message can still be sent, but the memory note could not be saved.';
       }
     }
 
@@ -491,24 +748,29 @@ class ChatScreenState extends State<ChatScreen> {
     setState(() {
       if (messages.isEmpty && conversationTitle == 'New conversation') {
         final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-        conversationTitle =
-            clean.length > 30 ? '${clean.substring(0, 30)}…' : clean;
+        conversationTitle = clean.length > 30
+            ? '${clean.substring(0, 30)}…'
+            : clean;
       }
 
       if (editingIndex != null) {
         final originalSentAt = messages[editingIndex].sentAt ?? DateTime.now();
         messages[editingIndex] = _ChatMessage(
-          'user', text, sentAt: originalSentAt,
+          'user',
+          text,
+          sentAt: originalSentAt,
         );
         messages.removeRange(editingIndex + 1, messages.length);
         _editingMessageIndex = null;
       } else {
-        messages.add(_ChatMessage(
-          'user',
-          text,
-          attachments: attachmentMetadata,
-          sentAt: DateTime.now(),
-        ));
+        messages.add(
+          _ChatMessage(
+            'user',
+            text,
+            attachments: attachmentMetadata,
+            sentAt: DateTime.now(),
+          ),
+        );
       }
 
       sending = true;
@@ -524,8 +786,7 @@ class ChatScreenState extends State<ChatScreen> {
       try {
         await _saveCurrent();
       } catch (_) {
-        localWarning =
-            'Your message was sent, but its conversation could not be saved locally.';
+        localWarning = 'Your message was sent, but its conversation could not be saved locally.';
       }
 
       final payload = messages
@@ -536,13 +797,57 @@ class ChatScreenState extends State<ChatScreen> {
 
       var reply = '';
 
-      if (imageBytes != null && imageMimeType != null) {
-        reply = await service.analyzeImage(
-          imageBytes: imageBytes,
-          mimeType: imageMimeType,
-          prompt: text,
-          mode: mode,
-        );
+      if (visionAttachments.isNotEmpty) {
+        final imageReplies = <String>[];
+
+        for (var index = 0; index < visionAttachments.length; index++) {
+          final attachment = visionAttachments[index];
+          final extension =
+              (attachment.file.extension ??
+                      (attachment.file.name.contains('.')
+                          ? attachment.file.name.split('.').last
+                          : ''))
+                  .toLowerCase();
+
+          const imageMimeTypes = {
+            'jpg': 'image/jpeg',
+            'jpeg': 'image/jpeg',
+            'png': 'image/png',
+            'webp': 'image/webp',
+          };
+
+          final mimeType = imageMimeTypes[extension]!;
+
+          final imageBytes =
+              attachment.previewBytes ?? await attachment.file.readAsBytes();
+
+          if (imageBytes.isEmpty || imageBytes.length > 5 * 1024 * 1024) {
+            throw AiServiceException(
+              '${attachment.file.name} exceeds the 5 MB per-image limit.',
+              showOriginalMessage: true,
+            );
+          }
+
+          final imageReply = await service.analyzeImage(
+            imageBytes: imageBytes,
+            mimeType: mimeType,
+            prompt: visionAttachments.length == 1
+                ? text
+                : '$text\\n\\n'
+                      'This is image ${index + 1} of '
+                      '${visionAttachments.length}. Analyse this image '
+                      'as part of the complete image collection.',
+            mode: mode,
+          );
+
+          imageReplies.add(
+            visionAttachments.length == 1
+                ? imageReply
+                : 'Image ${index + 1}:\\n$imageReply',
+          );
+        }
+
+        reply = imageReplies.join('\\n\\n');
 
         if (!mounted) return;
 
@@ -569,8 +874,7 @@ class ChatScreenState extends State<ChatScreen> {
               messages.add(_ChatMessage('assistant', reply));
               responseStarted = true;
             } else {
-              messages[messages.length - 1] =
-                  _ChatMessage('assistant', reply);
+              messages[messages.length - 1] = _ChatMessage('assistant', reply);
             }
           });
 
@@ -601,7 +905,7 @@ class ChatScreenState extends State<ChatScreen> {
           setState(() {
             error = [
               localWarning,
-              'TIVA replied, but the conversation could not be saved locally.'
+              'TIVA replied, but the conversation could not be saved locally.',
             ].whereType<String>().join(' ');
           });
         }
@@ -623,7 +927,7 @@ class ChatScreenState extends State<ChatScreen> {
             setState(() {
               error = [
                 error,
-                'TIVA speech failed: $e'
+                'TIVA speech failed: $e',
               ].whereType<String>().join(' ');
             });
           }
@@ -637,14 +941,15 @@ class ChatScreenState extends State<ChatScreen> {
       setState(() {
         sending = false;
 
-        if (serviceError != null &&
-            !serviceError.showOriginalMessage) {
+        if (serviceError != null && !serviceError.showOriginalMessage) {
           error = null;
         } else {
-          final message = serviceError?.message ??
+          final message =
+              serviceError?.message ??
               'Could not complete the request. Check the connection and try again.';
 
-          error = responseStarted &&
+          error =
+              responseStarted &&
                   messages.isNotEmpty &&
                   messages.last.role == 'assistant' &&
                   messages.last.content.isNotEmpty
@@ -684,30 +989,36 @@ class ChatScreenState extends State<ChatScreen> {
             setState(() {
               messages
                 ..clear()
-                ..addAll(updatedMessages.asMap().entries.map((entry) {
-                  final m = entry.value;
-                  final role = m['role'] ?? '';
-                  final previous = entry.key < previousMessages.length
-                      ? previousMessages[entry.key] : null;
-                  return _ChatMessage(
-                    role,
-                    m['content'] ?? '',
-                    sentAt: previous != null && previous.role == role
-                        ? previous.sentAt : DateTime.now(),
-                  );
-                }));
+                ..addAll(
+                  updatedMessages.asMap().entries.map((entry) {
+                    final m = entry.value;
+                    final role = m['role'] ?? '';
+                    final previous = entry.key < previousMessages.length
+                        ? previousMessages[entry.key]
+                        : null;
+                    return _ChatMessage(
+                      role,
+                      m['content'] ?? '',
+                      sentAt: previous != null && previous.role == role
+                          ? previous.sentAt
+                          : DateTime.now(),
+                    );
+                  }),
+                );
 
               if (conversationTitle == 'New conversation' &&
                   messages.isNotEmpty) {
-                final firstUser = messages.firstWhere(
-                  (m) => m.role == 'user',
-                  orElse: () => const _ChatMessage('', ''),
-                ).content;
+                final firstUser = messages
+                    .firstWhere(
+                      (m) => m.role == 'user',
+                      orElse: () => const _ChatMessage('', ''),
+                    )
+                    .content;
 
                 if (firstUser.isNotEmpty) {
-                  final clean = firstUser.replaceAll(
-                    RegExp(r'\s+'), ' ',
-                  ).trim();
+                  final clean = firstUser
+                      .replaceAll(RegExp(r'\s+'), ' ')
+                      .trim();
                   conversationTitle = clean.length > 30
                       ? '${clean.substring(0, 30)}…'
                       : clean;
@@ -747,7 +1058,10 @@ class ChatScreenState extends State<ChatScreen> {
 
   Future<void> _openConversation(Map<String, dynamic> item) async {
     if (sending) return;
-    setState(() { _applyConversation(item); error = null; });
+    setState(() {
+      _applyConversation(item);
+      error = null;
+    });
     _scrollToBottom();
   }
 
@@ -766,7 +1080,10 @@ class ChatScreenState extends State<ChatScreen> {
           await _openConversation(item);
         },
         onRename: (item) async {
-          final value = await _askRename(sheetContext, item['title'] as String? ?? 'New conversation');
+          final value = await _askRename(
+            sheetContext,
+            item['title'] as String? ?? 'New conversation',
+          );
           if (value != null && value.trim().isNotEmpty) {
             await store.renameConversation(item['id'] as String, value.trim());
             await _refreshConversations();
@@ -779,10 +1096,18 @@ class ChatScreenState extends State<ChatScreen> {
             builder: (dialogContext) => AlertDialog(
               backgroundColor: TivaColors.surface,
               title: const Text('Delete conversation?'),
-              content: Text('“${item['title']}” will be removed from this device.'),
+              content: Text(
+                '“${item['title']}” will be removed from this device.',
+              ),
               actions: [
-                TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
-                FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Delete')),
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  child: const Text('Delete'),
+                ),
               ],
             ),
           );
@@ -805,11 +1130,21 @@ class ChatScreenState extends State<ChatScreen> {
       builder: (dialogContext) => AlertDialog(
         backgroundColor: TivaColors.surface,
         title: const Text('Rename conversation'),
-        content: TextField(controller: edit, autofocus: true, maxLength: 50,
-          decoration: const InputDecoration(hintText: 'Conversation name')),
+        content: TextField(
+          controller: edit,
+          autofocus: true,
+          maxLength: 50,
+          decoration: const InputDecoration(hintText: 'Conversation name'),
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, edit.text), child: const Text('Save')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, edit.text),
+            child: const Text('Save'),
+          ),
         ],
       ),
     );
@@ -862,9 +1197,7 @@ class ChatScreenState extends State<ChatScreen> {
     _dictationRestartScheduled = true;
 
     Future.delayed(const Duration(milliseconds: 500), () async {
-      if (!mounted ||
-          generation != _dictationGeneration ||
-          !_dictationActive) {
+      if (!mounted || generation != _dictationGeneration || !_dictationActive) {
         return;
       }
 
@@ -925,9 +1258,7 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _listenDictationSegment(int generation) async {
-    if (!_dictationActive ||
-        generation != _dictationGeneration ||
-        !mounted) {
+    if (!_dictationActive || generation != _dictationGeneration || !mounted) {
       return;
     }
 
@@ -970,7 +1301,6 @@ class ChatScreenState extends State<ChatScreen> {
             selection: TextSelection.collapsed(offset: combined.length),
           );
         });
-
       },
     );
 
@@ -993,8 +1323,18 @@ class ChatScreenState extends State<ChatScreen> {
     if (sentAt == null) return 'Sent date unavailable';
     final value = sentAt.toLocal();
     const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     final hour = value.hour % 12 == 0 ? 12 : value.hour % 12;
     final minute = value.minute.toString().padLeft(2, '0');
@@ -1032,13 +1372,17 @@ class ChatScreenState extends State<ChatScreen> {
                 padding: const EdgeInsets.fromLTRB(10, 15, 10, 8),
                 child: Row(
                   children: [
-                    const Icon(Icons.schedule_rounded,
-                        size: 17, color: TivaColors.cyan),
+                    const Icon(
+                      Icons.schedule_rounded,
+                      size: 17,
+                      color: TivaColors.cyan,
+                    ),
                     const SizedBox(width: 8),
                     Text(
                       _formatMessageSentDate(message.sentAt),
                       style: const TextStyle(
-                        color: TivaColors.muted, fontSize: 12,
+                        color: TivaColors.muted,
+                        fontSize: 12,
                       ),
                     ),
                   ],
@@ -1049,7 +1393,8 @@ class ChatScreenState extends State<ChatScreen> {
                 title: const Text('Edit'),
                 enabled: !sending && message.attachments.isEmpty,
                 onTap: sending || message.attachments.isNotEmpty
-                    ? null : () => Navigator.pop(sheetContext, 'edit'),
+                    ? null
+                    : () => Navigator.pop(sheetContext, 'edit'),
               ),
               ListTile(
                 leading: const Icon(Icons.select_all_rounded),
@@ -1100,24 +1445,26 @@ class ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _copyText(String text, {String label = 'Copied to clipboard'}) async {
+  Future<void> _copyText(
+    String text, {
+    String label = 'Copied to clipboard',
+  }) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(label),
-        duration: const Duration(seconds: 2),
-      ),
+      SnackBar(content: Text(label), duration: const Duration(seconds: 2)),
     );
   }
 
   Future<void> _copyConversation() async {
     if (messages.isEmpty) return;
 
-    final transcript = messages.map((message) {
-      final speaker = message.role == 'user' ? 'You' : 'TIVA';
-      return '$speaker:\n${message.content}';
-    }).join('\n\n');
+    final transcript = messages
+        .map((message) {
+          final speaker = message.role == 'user' ? 'You' : 'TIVA';
+          return '$speaker:\n${message.content}';
+        })
+        .join('\n\n');
 
     await _copyText(transcript, label: 'Conversation copied');
   }
@@ -1178,15 +1525,26 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> clearCurrentConversation() async {
-    final yes = await showDialog<bool>(context: context, builder: (dialogContext) => AlertDialog(
-      backgroundColor: TivaColors.surface,
-      title: const Text('Clear this conversation?'),
-      content: const Text('This conversation will be deleted from this device.'),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
-        FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Delete')),
-      ],
-    ));
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: TivaColors.surface,
+        title: const Text('Clear this conversation?'),
+        content: const Text(
+          'This conversation will be deleted from this device.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
     if (yes == true) {
       await store.deleteConversation(conversationId);
       await _newConversation();
@@ -1197,13 +1555,14 @@ class ChatScreenState extends State<ChatScreen> {
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (scrollController.hasClients) {
-        scrollController.animateTo(scrollController.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+        scrollController.animateTo(
+          scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
       }
     });
   }
-
-
 
   Future<void> pickAttachments() async {
     await _pickAttachments();
@@ -1213,17 +1572,9 @@ class ChatScreenState extends State<ChatScreen> {
     if (sending || _editingMessageIndex != null) return;
 
     try {
-      final remaining = 5 - _pendingAttachments.length;
-
-      if (remaining <= 0) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('You can select up to 5 files.')),
-        );
-        return;
-      }
-
       final selected = await FilePicker.pickFiles(
         type: FileType.any,
+        allowMultiple: true,
         dialogTitle: 'Select files for TIVA',
       );
 
@@ -1233,35 +1584,26 @@ class ChatScreenState extends State<ChatScreen> {
       final rejected = <String>[];
 
       for (final file in selected) {
-        if (additions.length >= remaining) {
-          rejected.add(file.name);
-          continue;
-        }
-
         final knownLength = file.lengthSync();
         final length = knownLength ?? await file.length() ?? 0;
 
-        if (length > 10 * 1024 * 1024) {
-          rejected.add('${file.name} (larger than 10 MB)');
+        if (length > 5 * 1024 * 1024) {
+          rejected.add('${file.name} (larger than 5 MB)');
           continue;
         }
 
-        final extension = (file.extension ??
-                (file.name.contains('.')
-                    ? file.name.split('.').last
-                    : ''))
-            .toLowerCase();
+        final extension =
+            (file.extension ??
+                    (file.name.contains('.') ? file.name.split('.').last : ''))
+                .toLowerCase();
 
-        const imageExtensions = {
-          'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp',
-        };
+        const imageExtensions = {'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'};
 
         Uint8List? preview;
 
         // Load only small image previews into memory.
         // Document bytes are not loaded or persisted here.
-        if (imageExtensions.contains(extension) &&
-            length <= 2 * 1024 * 1024) {
+        if (imageExtensions.contains(extension) && length <= 2 * 1024 * 1024) {
           try {
             preview = await file.readAsBytes();
           } catch (_) {
@@ -1269,12 +1611,7 @@ class ChatScreenState extends State<ChatScreen> {
           }
         }
 
-        additions.add(
-          _PickedAttachment(
-            file: file,
-            previewBytes: preview,
-          ),
-        );
+        additions.add(_PickedAttachment(file: file, previewBytes: preview));
       }
 
       if (!mounted) return;
@@ -1285,7 +1622,7 @@ class ChatScreenState extends State<ChatScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '${rejected.length} file(s) skipped. Maximum: 5 files, 10 MB each.',
+              '${rejected.length} file(s) skipped. Images must be no larger than 5 MB each.',
             ),
           ),
         );
@@ -1317,7 +1654,7 @@ class ChatScreenState extends State<ChatScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'ATTACHED FILES (${_pendingAttachments.length}/5)',
+            'ATTACHED FILES (${_pendingAttachments.length})',
             style: const TextStyle(
               color: TivaColors.cyan,
               fontSize: 10,
@@ -1400,10 +1737,7 @@ class ChatScreenState extends State<ChatScreen> {
           const SizedBox(height: 5),
           const Text(
             'One JPEG, PNG or WebP image up to 5 MB can be analysed. Other file contents are not sent to TIVA yet.',
-            style: TextStyle(
-              color: TivaColors.muted,
-              fontSize: 10,
-            ),
+            style: TextStyle(color: TivaColors.muted, fontSize: 10),
           ),
         ],
       ),
@@ -1422,33 +1756,19 @@ class ChatScreenState extends State<ChatScreen> {
                 value: mode,
                 underline: const SizedBox.shrink(),
                 dropdownColor: TivaColors.surface,
-                style: const TextStyle(
-                  color: TivaColors.text,
-                  fontSize: 13,
-                ),
+                style: const TextStyle(color: TivaColors.text, fontSize: 13),
                 items: const [
                   DropdownMenuItem(
                     value: 'companion',
                     child: Text('Companion'),
                   ),
-                  DropdownMenuItem(
-                    value: 'jokes',
-                    child: Text('Jokes & Fun'),
-                  ),
-                  DropdownMenuItem(
-                    value: 'coding',
-                    child: Text('Coding'),
-                  ),
-                  DropdownMenuItem(
-                    value: 'research',
-                    child: Text('Research'),
-                  ),
+                  DropdownMenuItem(value: 'jokes', child: Text('Jokes & Fun')),
+                  DropdownMenuItem(value: 'coding', child: Text('Coding')),
+                  DropdownMenuItem(value: 'research', child: Text('Research')),
                 ],
                 onChanged: sending
                     ? null
-                    : (value) => setState(
-                          () => mode = value ?? 'companion',
-                        ),
+                    : (value) => setState(() => mode = value ?? 'companion'),
               ),
               const Spacer(),
               IconButton(
@@ -1504,72 +1824,90 @@ class ChatScreenState extends State<ChatScreen> {
         Expanded(
           child: loadingHistory
               ? const Center(
-                  child: CircularProgressIndicator(
-                    color: TivaColors.cyan,
-                  ),
+                  child: CircularProgressIndicator(color: TivaColors.cyan),
                 )
               : messages.isEmpty
-                  ? _emptyState()
-                  : ListView.builder(
-                      controller: scrollController,
-                      padding: const EdgeInsets.fromLTRB(17, 15, 17, 22),
-                      itemCount: messages.length +
-                          (sending &&
-                                  (messages.isEmpty ||
-                                      messages.last.role != 'assistant')
-                              ? 1
-                              : 0),
-                      itemBuilder: (context, index) {
-                        if (index == messages.length) {
-                          return const _Bubble(
-                            isUser: false,
-                            text: 'TIVA is thinking…',
-                          );
-                        }
+              ? _emptyState()
+              : ListView.builder(
+                  controller: scrollController,
+                  padding: const EdgeInsets.fromLTRB(17, 15, 17, 22),
+                  itemCount:
+                      messages.length +
+                      (sending &&
+                              (messages.isEmpty ||
+                                  messages.last.role != 'assistant')
+                          ? 1
+                          : 0),
+                  itemBuilder: (context, index) {
+                    if (index == messages.length) {
+                      return const _Bubble(
+                        isUser: false,
+                        text: 'TIVA is thinking…',
+                      );
+                    }
 
-                        final message = messages[index];
-                        final isUser = message.role == 'user';
+                    final message = messages[index];
+                    final isUser = message.role == 'user';
 
-                        return _Bubble(
-                          isUser: isUser,
-                          text: message.content,
-                          attachments: message.attachments,
-                          onLongPress: isUser
-                              ? () => _showUserMessageActions(index)
-                              : null,
-                          selectable: _selectedMessageIndex == index,
-                          onCopy: isUser
-                              ? null
-                              : () => _copyText(message.content),
-                          onSpeak: isUser
-                              ? null
-                              : () => _toggleResponseSpeech(index, message.content),
-                          isSpeaking: !isUser &&
-                              _speakingMessageIndex == index,
-                          onCopyCode: isUser
-                              ? null
-                              : (code) => _copyText(
-                                    code,
-                                    label: 'Code copied',
+                    return _Bubble(
+                      isUser: isUser,
+                      text: message.content,
+                      attachments: message.attachments,
+                      imagePath: message.imagePath,
+                      isGeneratingImage: message.isGeneratingImage,
+                      onShare: message.imagePath == null
+                          ? null
+                          : () async {
+                              try {
+                                await SharePlus.instance.share(
+                                  ShareParams(
+                                    files: [
+                                      XFile(
+                                        message.imagePath!,
+                                        mimeType: 'image/jpeg',
+                                      ),
+                                    ],
+                                    text: 'Created with TIVA AI',
+                                    title: 'Share TIVA image',
                                   ),
-                        );
-                      },
-                    ),
+                                );
+                              } catch (_) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Could not share this image.',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                      onLongPress: isUser
+                          ? () => _showUserMessageActions(index)
+                          : null,
+                      selectable: _selectedMessageIndex == index,
+                      onCopy: isUser ? null : () => _copyText(message.content),
+                      onSpeak: isUser
+                          ? null
+                          : () => _toggleResponseSpeech(index, message.content),
+                      isSpeaking: !isUser && _speakingMessageIndex == index,
+                      onCopyCode: isUser
+                          ? null
+                          : (code) => _copyText(code, label: 'Code copied'),
+                    );
+                  },
+                ),
         ),
 
         if (_editingMessageIndex != null)
           Container(
             margin: const EdgeInsets.fromLTRB(14, 5, 14, 2),
-            padding: const EdgeInsets.symmetric(
-              horizontal: 13,
-              vertical: 8,
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
             decoration: BoxDecoration(
               color: TivaColors.cyan.withValues(alpha: .09),
               borderRadius: BorderRadius.circular(13),
-              border: Border.all(
-                color: TivaColors.cyan.withValues(alpha: .25),
-              ),
+              border: Border.all(color: TivaColors.cyan.withValues(alpha: .25)),
             ),
             child: Row(
               children: [
@@ -1606,9 +1944,7 @@ class ChatScreenState extends State<ChatScreen> {
             decoration: BoxDecoration(
               color: const Color(0xFF191919),
               borderRadius: BorderRadius.circular(27),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: .10),
-              ),
+              border: Border.all(color: Colors.white.withValues(alpha: .10)),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1634,9 +1970,7 @@ class ChatScreenState extends State<ChatScreen> {
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) => send(),
                         decoration: InputDecoration(
-                          hintText: listening
-                              ? 'Listening…'
-                              : 'Message TIVA',
+                          hintText: listening ? 'Listening…' : 'Message TIVA',
                           filled: false,
                           border: InputBorder.none,
                           enabledBorder: InputBorder.none,
@@ -1654,15 +1988,19 @@ class ChatScreenState extends State<ChatScreen> {
                   children: [
                     const Spacer(),
                     IconButton(
+                      tooltip: 'Generate image',
+                      onPressed: sending ? null : generateImage,
+                      icon: const Icon(
+                        Icons.image_outlined,
+                        color: TivaColors.mint,
+                      ),
+                    ),
+                    IconButton(
                       tooltip: listening ? 'Stop listening' : 'Voice input',
                       onPressed: sending ? null : toggleListening,
                       icon: Icon(
-                        listening
-                            ? Icons.mic_rounded
-                            : Icons.mic_none_rounded,
-                        color: listening
-                            ? TivaColors.pink
-                            : TivaColors.muted,
+                        listening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                        color: listening ? TivaColors.pink : TivaColors.muted,
                       ),
                     ),
                     IconButton(
@@ -1802,15 +2140,10 @@ class ChatScreenState extends State<ChatScreen> {
         onTap: sending ? null : () => submitPrompt(prompt),
         child: Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(
-            horizontal: 15,
-            vertical: 15,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: .09),
-            ),
+            border: Border.all(color: Colors.white.withValues(alpha: .09)),
           ),
           child: Row(
             children: [
@@ -1821,11 +2154,7 @@ class ChatScreenState extends State<ChatScreen> {
                   color: TivaColors.mint.withValues(alpha: .11),
                   borderRadius: BorderRadius.circular(13),
                 ),
-                child: Icon(
-                  icon,
-                  size: 22,
-                  color: TivaColors.mint,
-                ),
+                child: Icon(icon, size: 22, color: TivaColors.mint),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -1870,6 +2199,9 @@ class _Bubble extends StatelessWidget {
   final bool isUser;
   final String text;
   final List<Map<String, String>> attachments;
+  final String? imagePath;
+  final bool isGeneratingImage;
+  final VoidCallback? onShare;
   final VoidCallback? onLongPress;
   final bool selectable;
   final VoidCallback? onCopy;
@@ -1881,6 +2213,9 @@ class _Bubble extends StatelessWidget {
     required this.isUser,
     required this.text,
     this.attachments = const [],
+    this.imagePath,
+    this.isGeneratingImage = false,
+    this.onShare,
     this.onLongPress,
     this.selectable = false,
     this.onCopy,
@@ -1895,136 +2230,214 @@ class _Bubble extends StatelessWidget {
       onLongPress: onLongPress,
       behavior: HitTestBehavior.opaque,
       child: Align(
-      alignment: isUser
-          ? Alignment.centerRight
-          : Alignment.centerLeft,
-      child: Container(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width * .88,
-        ),
-        margin: const EdgeInsets.only(bottom: 20),
-        padding: isUser
-            ? const EdgeInsets.symmetric(
-                horizontal: 15,
-                vertical: 11,
-              )
-            : EdgeInsets.zero,
-        decoration: isUser
-            ? BoxDecoration(
-                color: const Color(0xFF24332D),
-                borderRadius: BorderRadius.circular(21),
-              )
-            : null,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (isUser && attachments.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: attachments.map((attachment) {
-                    return Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: .08),
-                        borderRadius: BorderRadius.circular(9),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.insert_drive_file_outlined,
-                            size: 14,
-                            color: TivaColors.cyan,
-                          ),
-                          const SizedBox(width: 5),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 170),
-                            child: Text(
-                              attachment['name'] ?? 'Attachment',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: TivaColors.text,
+        alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(context).width * .88,
+          ),
+          margin: const EdgeInsets.only(bottom: 20),
+          padding: isUser
+              ? const EdgeInsets.symmetric(horizontal: 15, vertical: 11)
+              : EdgeInsets.zero,
+          decoration: isUser
+              ? BoxDecoration(
+                  color: const Color(0xFF24332D),
+                  borderRadius: BorderRadius.circular(21),
+                )
+              : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (isUser && attachments.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: attachments.map((attachment) {
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: .08),
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.insert_drive_file_outlined,
+                              size: 14,
+                              color: TivaColors.cyan,
+                            ),
+                            const SizedBox(width: 5),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 170),
+                              child: Text(
+                                attachment['name'] ?? 'Attachment',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: TivaColors.text,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              if (isGeneratingImage)
+                Container(
+                  width: 300,
+                  constraints: const BoxConstraints(minHeight: 190),
+                  padding: const EdgeInsets.all(22),
+                  decoration: BoxDecoration(
+                    color: TivaColors.surface,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: TivaColors.mint.withValues(alpha: .35),
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const SizedBox(
+                        width: 38,
+                        height: 38,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 3,
+                          color: TivaColors.mint,
+                        ),
                       ),
-                    );
-                  }).toList(),
+                      const SizedBox(height: 18),
+                      const Text(
+                        'Creating your image…',
+                        style: TextStyle(
+                          color: TivaColors.text,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'TIVA is bringing your idea to life.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: TivaColors.muted, fontSize: 12),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            if (isUser && selectable)
-              SelectableText(
-                text,
-                style: const TextStyle(
-                  fontSize: 14,
-                  height: 1.5,
-                  color: TivaColors.text,
-                ),
-              )
-            else if (isUser)
-              Text(
-                text,
-                style: const TextStyle(
-                  fontSize: 14,
-                  height: 1.5,
-                  color: TivaColors.text,
-                ),
-              )
-            else
-              _MarkdownContent(
-                text: text,
-                onCopyCode: onCopyCode,
-              ),
-            if (!isUser && onCopy != null && onSpeak != null) ...[
-              const SizedBox(height: 7),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    tooltip: 'Copy response',
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints(
-                      minWidth: 36,
-                      minHeight: 36,
-                    ),
-                    padding: EdgeInsets.zero,
-                    onPressed: onCopy,
-                    icon: const Icon(
-                      Icons.copy_rounded,
-                      size: 17,
-                      color: TivaColors.muted,
+              if (imagePath != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Image.file(
+                      File(imagePath!),
+                      width: 300,
+                      height: 300,
+                      fit: BoxFit.contain,
+                      errorBuilder: (context, error, stackTrace) {
+                        return Container(
+                          width: 260,
+                          height: 100,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: TivaColors.surface,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: const Text(
+                            'Generated image file unavailable',
+                            style: TextStyle(color: TivaColors.muted),
+                          ),
+                        );
+                      },
                     ),
                   ),
-                  IconButton(
-                    tooltip: isSpeaking ? 'Stop reading' : 'Read response aloud',
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints(
-                      minWidth: 36,
-                      minHeight: 36,
-                    ),
-                    padding: EdgeInsets.zero,
-                    onPressed: onSpeak,
-                    icon: Icon(
-                      isSpeaking ? Icons.stop_rounded : Icons.volume_up_rounded,
-                      size: 19,
-                      color: isSpeaking ? TivaColors.cyan : TivaColors.muted,
+                ),
+              if (isUser && selectable)
+                SelectableText(
+                  text,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    height: 1.5,
+                    color: TivaColors.text,
+                  ),
+                )
+              else if (isUser)
+                Text(
+                  text,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    height: 1.5,
+                    color: TivaColors.text,
+                  ),
+                )
+              else
+                _MarkdownContent(text: text, onCopyCode: onCopyCode),
+              if (!isUser && onShare != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: TextButton.icon(
+                    onPressed: onShare,
+                    icon: const Icon(Icons.share_rounded, size: 17),
+                    label: const Text('Share image'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: TivaColors.mint,
+                      visualDensity: VisualDensity.compact,
                     ),
                   ),
-                ],
-              ),
+                ),
+              if (!isUser && onCopy != null && onSpeak != null) ...[
+                const SizedBox(height: 7),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Copy response',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: onCopy,
+                      icon: const Icon(
+                        Icons.copy_rounded,
+                        size: 17,
+                        color: TivaColors.muted,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: isSpeaking
+                          ? 'Stop reading'
+                          : 'Read response aloud',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: onSpeak,
+                      icon: Icon(
+                        isSpeaking
+                            ? Icons.stop_rounded
+                            : Icons.volume_up_rounded,
+                        size: 19,
+                        color: isSpeaking ? TivaColors.cyan : TivaColors.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
-          ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -2035,22 +2448,16 @@ class _MarkdownSegment {
   final String? code;
   final String language;
 
-  const _MarkdownSegment.prose(this.prose)
-      : code = null,
-        language = '';
+  const _MarkdownSegment.prose(this.prose) : code = null, language = '';
 
-  const _MarkdownSegment.code(this.code, this.language)
-      : prose = null;
+  const _MarkdownSegment.code(this.code, this.language) : prose = null;
 }
 
 class _MarkdownContent extends StatelessWidget {
   final String text;
   final ValueChanged<String>? onCopyCode;
 
-  const _MarkdownContent({
-    required this.text,
-    this.onCopyCode,
-  });
+  const _MarkdownContent({required this.text, this.onCopyCode});
 
   List<_MarkdownSegment> _splitContent() {
     final lines = text.split('\n');
@@ -2097,9 +2504,7 @@ class _MarkdownContent extends StatelessWidget {
         closing < lines.length ? closing : lines.length,
       );
 
-      segments.add(
-        _MarkdownSegment.code(codeLines.join('\n'), language),
-      );
+      segments.add(_MarkdownSegment.code(codeLines.join('\n'), language));
 
       index = closing < lines.length ? closing + 1 : lines.length;
     }
@@ -2113,11 +2518,7 @@ class _MarkdownContent extends StatelessWidget {
     final theme = Theme.of(context);
 
     final markdownStyle = MarkdownStyleSheet.fromTheme(theme).copyWith(
-      p: const TextStyle(
-        fontSize: 14,
-        height: 1.48,
-        color: Colors.white,
-      ),
+      p: const TextStyle(fontSize: 14, height: 1.48, color: Colors.white),
       pPadding: EdgeInsets.zero,
       h1: const TextStyle(
         fontSize: 21,
@@ -2173,11 +2574,7 @@ class _CodeBlock extends StatelessWidget {
   final String language;
   final ValueChanged<String>? onCopy;
 
-  const _CodeBlock({
-    required this.code,
-    required this.language,
-    this.onCopy,
-  });
+  const _CodeBlock({required this.code, required this.language, this.onCopy});
 
   @override
   Widget build(BuildContext context) => Container(
@@ -2186,9 +2583,7 @@ class _CodeBlock extends StatelessWidget {
     decoration: BoxDecoration(
       color: const Color(0xFF101820),
       borderRadius: BorderRadius.circular(12),
-      border: Border.all(
-        color: TivaColors.cyan.withValues(alpha: .22),
-      ),
+      border: Border.all(color: TivaColors.cyan.withValues(alpha: .22)),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2211,10 +2606,7 @@ class _CodeBlock extends StatelessWidget {
               IconButton(
                 tooltip: 'Copy code',
                 visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(
-                  minWidth: 36,
-                  minHeight: 36,
-                ),
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                 padding: EdgeInsets.zero,
                 onPressed: onCopy == null ? null : () => onCopy!(code),
                 icon: const Icon(Icons.copy_rounded, size: 17),
@@ -2247,8 +2639,13 @@ class _ConversationSheet extends StatefulWidget {
   final ValueChanged<Map<String, dynamic>> onOpen;
   final ValueChanged<Map<String, dynamic>> onRename;
   final ValueChanged<Map<String, dynamic>> onDelete;
-  const _ConversationSheet({required this.conversations, required this.activeId,
-    required this.onOpen, required this.onRename, required this.onDelete});
+  const _ConversationSheet({
+    required this.conversations,
+    required this.activeId,
+    required this.onOpen,
+    required this.onRename,
+    required this.onDelete,
+  });
   @override
   State<_ConversationSheet> createState() => _ConversationSheetState();
 }
@@ -2256,47 +2653,177 @@ class _ConversationSheet extends StatefulWidget {
 class _ConversationSheetState extends State<_ConversationSheet> {
   final search = TextEditingController();
   @override
-  void dispose() { search.dispose(); super.dispose(); }
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final filtered = widget.conversations.where((c) => (c['title'] as String).toLowerCase().contains(search.text.toLowerCase())).toList();
-    return SafeArea(child: Padding(padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: GlassPanel(
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
-        radius: const BorderRadius.vertical(top: Radius.circular(28)), blur: 24, tint: const Color(0xFF17285C), glow: true,
-        child: SizedBox(height: MediaQuery.sizeOf(context).height * .72, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [const Expanded(child: Text('Conversation history', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
-            Text('${widget.conversations.length}', style: const TextStyle(color: TivaColors.cyan, fontWeight: FontWeight.w700))]),
-          const SizedBox(height: 13),
-          TextField(controller: search, onChanged: (_) => setState(() {}),
-            decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search conversations', contentPadding: EdgeInsets.symmetric(vertical: 12))),
-          const SizedBox(height: 12),
-          Expanded(child: filtered.isEmpty
-            ? const Center(child: Text('No conversations found.', style: TextStyle(color: TivaColors.muted)))
-            : ListView.separated(itemCount: filtered.length, separatorBuilder: (_, __) => const SizedBox(height: 7),
-              itemBuilder: (context, index) {
-                final item = filtered[index];
-                final active = item['id'] == widget.activeId;
-                final count = (item['messages'] as List? ?? const []).length;
-                return Material(color: Colors.transparent, child: InkWell(borderRadius: BorderRadius.circular(17),
-                  onTap: () => widget.onOpen(item), child: Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    decoration: BoxDecoration(color: active ? TivaColors.purple.withValues(alpha: .23) : Colors.white.withValues(alpha: .055),
-                      borderRadius: BorderRadius.circular(17), border: Border.all(color: active ? TivaColors.cyan.withValues(alpha: .45) : Colors.white.withValues(alpha: .10))),
-                    child: Row(children: [
-                      const Icon(Icons.forum_outlined, color: TivaColors.cyan, size: 20), const SizedBox(width: 11),
-                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(item['title'] as String, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
-                        const SizedBox(height: 3), Text('$count messages', style: const TextStyle(fontSize: 10, color: TivaColors.muted)),
-                      ])),
-                      PopupMenuButton<String>(onSelected: (v) { if (v == 'rename') widget.onRename(item); if (v == 'delete') widget.onDelete(item); },
-                        itemBuilder: (_) => const [PopupMenuItem(value: 'rename', child: Text('Rename')), PopupMenuItem(value: 'delete', child: Text('Delete'))],
-                        icon: const Icon(Icons.more_vert, color: TivaColors.muted, size: 19)),
-                    ]),
-                  )),
-                );
-              })),
-        ])),
+    final filtered = widget.conversations
+        .where(
+          (c) => (c['title'] as String).toLowerCase().contains(
+            search.text.toLowerCase(),
+          ),
+        )
+        .toList();
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: GlassPanel(
+          padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
+          radius: const BorderRadius.vertical(top: Radius.circular(28)),
+          blur: 24,
+          tint: const Color(0xFF17285C),
+          glow: true,
+          child: SizedBox(
+            height: MediaQuery.sizeOf(context).height * .72,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Conversation history',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${widget.conversations.length}',
+                      style: const TextStyle(
+                        color: TivaColors.cyan,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 13),
+                TextField(
+                  controller: search,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Search conversations',
+                    contentPadding: EdgeInsets.symmetric(vertical: 12),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? const Center(
+                          child: Text(
+                            'No conversations found.',
+                            style: TextStyle(color: TivaColors.muted),
+                          ),
+                        )
+                      : ListView.separated(
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 7),
+                          itemBuilder: (context, index) {
+                            final item = filtered[index];
+                            final active = item['id'] == widget.activeId;
+                            final count =
+                                (item['messages'] as List? ?? const []).length;
+                            return Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(17),
+                                onTap: () => widget.onOpen(item),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: active
+                                        ? TivaColors.purple.withValues(
+                                            alpha: .23,
+                                          )
+                                        : Colors.white.withValues(alpha: .055),
+                                    borderRadius: BorderRadius.circular(17),
+                                    border: Border.all(
+                                      color: active
+                                          ? TivaColors.cyan.withValues(
+                                              alpha: .45,
+                                            )
+                                          : Colors.white.withValues(alpha: .10),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.forum_outlined,
+                                        color: TivaColors.cyan,
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 11),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              item['title'] as String,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              '$count messages',
+                                              style: const TextStyle(
+                                                fontSize: 10,
+                                                color: TivaColors.muted,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      PopupMenuButton<String>(
+                                        onSelected: (v) {
+                                          if (v == 'rename')
+                                            widget.onRename(item);
+                                          if (v == 'delete')
+                                            widget.onDelete(item);
+                                        },
+                                        itemBuilder: (_) => const [
+                                          PopupMenuItem(
+                                            value: 'rename',
+                                            child: Text('Rename'),
+                                          ),
+                                          PopupMenuItem(
+                                            value: 'delete',
+                                            child: Text('Delete'),
+                                          ),
+                                        ],
+                                        icon: const Icon(
+                                          Icons.more_vert,
+                                          color: TivaColors.muted,
+                                          size: 19,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
-    ));
+    );
   }
 }

@@ -1,13 +1,11 @@
 import 'package:flutter/material.dart';
+
 import '../theme/tiva_theme.dart';
 
 class MoreScreen extends StatelessWidget {
   final ValueChanged<int> onOpen;
 
-  const MoreScreen({
-    super.key,
-    required this.onOpen,
-  });
+  const MoreScreen({super.key, required this.onOpen});
 
   @override
   Widget build(BuildContext context) {
@@ -51,11 +49,7 @@ class MoreScreen extends StatelessWidget {
         const SizedBox(height: 20),
         const Text(
           'Your chat history and memory notes are stored locally by this app.',
-          style: TextStyle(
-            color: TivaColors.muted,
-            fontSize: 11,
-            height: 1.5,
-          ),
+          style: TextStyle(color: TivaColors.muted, fontSize: 11, height: 1.5),
         ),
       ],
     );
@@ -95,10 +89,7 @@ class _MoreTile extends StatelessWidget {
           ),
           subtitle: Text(
             subtitle,
-            style: const TextStyle(
-              color: TivaColors.muted,
-              fontSize: 11,
-            ),
+            style: const TextStyle(color: TivaColors.muted, fontSize: 11),
           ),
           trailing: const Icon(
             Icons.chevron_right_rounded,

@@ -1,0 +1,75 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>PAL Voice Test Client</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;font:15px system-ui,sans-serif;color:#fff;background:linear-gradient(180deg,#27cffd,#4a49f5 60%,#8a4dff) fixed;min-height:100vh;padding:16px}
+.wrap{max-width:560px;margin:auto;display:grid;gap:12px}
+.card{padding:14px;border-radius:26px;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.35)}
+button{border:1px solid rgba(255,255,255,.6);border-radius:999px;padding:12px 18px;color:#fff;font:600 15px system-ui;background:linear-gradient(140deg,#ff9bf0,#b278ff 55%,#4be3ff)}
+button.alt{background:rgba(255,255,255,.2)}
+input{width:100%;padding:12px 16px;border-radius:999px;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.2);color:#fff}
+input::placeholder{color:#e3e6ff}.row{display:flex;gap:8px}.row input{flex:1}
+#log{max-height:42vh;overflow:auto;display:grid;gap:6px;font-size:14px}.u{opacity:.85}.p{font-weight:600}
+#st{font-weight:700}small{opacity:.85}
+</style></head><body><div class="wrap">
+<div class="card"><b>PAL Voice test client</b><br><small>Real mic → gateway → LLM → Edge TTS. Barge-in: talk while PAL speaks.</small><br><br>
+<div class="row"><button id="go">Start</button><button id="stop" class="alt">End</button></div><br>
+State: <span id="st">idle</span><br><small id="stats"></small></div>
+<div class="card"><div id="log"></div></div>
+<div class="card"><div class="row"><input id="txt" placeholder="Type instead of speaking"><button id="send" class="alt">Send</button></div>
+<br><input id="tok" placeholder="API token (only if PAL_DEV_OPEN is not 1)"></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);let ws,ctx,node,stream,seq=0,cseq=0,epoch=0;
+let active=null,tomb=new Set(),dropped=0,sentences={},ready={},nextPlay=0,finalIdx=null,cur=null,curStart=0,metas={},timers=[],noise=300,voicedRun=0,playing=false;
+const log=(c,t)=>{const d=document.createElement('div');d.className=c;d.textContent=t;$('log').appendChild(d);$('log').scrollTop=1e9;return d};
+const st=t=>$('st').textContent=t,stat=()=>$('stats').textContent='stale audio frames dropped: '+dropped;
+const send=o=>{if(ws&&ws.readyState===1){o.seq=++cseq;ws.send(JSON.stringify(o))}};
+function resetPlayback(){timers.forEach(clearTimeout);timers=[];if(cur){cur.onended=null;try{cur.stop()}catch(e){}}cur=null;sentences={};ready={};metas={};nextPlay=0;finalIdx=null;playing=false}
+function localBargeIn(){if(active===null)return;const rid=active,idx=Math.max(0,nextPlay-(cur?1:0)),ms=cur?Math.round((ctx.currentTime-curStart)*1000):0;
+ tomb.add(rid);active=null;resetPlayback();st('interrupted');send({type:'barge_in',epoch,response_id:rid,sentence_idx:idx,sentence_played_ms:ms})}
+function pump(){if(cur||active===null||!ready[nextPlay])return;const idx=nextPlay,rid=active,buf=ready[idx];delete ready[idx];
+ const s=ctx.createBufferSource();s.buffer=buf;s.connect(ctx.destination);cur=s;curStart=ctx.currentTime;nextPlay=idx+1;playing=true;
+ if(idx===0)send({type:'playback.started',response_id:rid});
+ const prog=setInterval(()=>{if(active!==rid||cur!==s)return clearInterval(prog);send({type:'playback.progress',response_id:rid,sentence_idx:idx,sentence_played_ms:Math.round((ctx.currentTime-curStart)*1000)})},250);
+ s.onended=()=>{clearInterval(prog);if(active!==rid)return;cur=null;const gap=(metas[idx]&&metas[idx].pause)||250;
+  if(finalIdx!==null&&nextPlay>finalIdx){active=null;playing=false;send({type:'playback.finished',response_id:rid});st('LISTENING');return}
+  timers.push(setTimeout(pump,gap))};s.start()}
+function onAudio(ab){const dv=new DataView(ab);if(dv.getUint8(0)!==1||dv.getUint8(1)!==0x81)return;
+ const rid=dv.getUint32(2),idx=dv.getUint16(6),flags=dv.getUint8(12),pl=ab.slice(13);
+ if(rid!==active||tomb.has(rid)){dropped++;stat();return}            // THE GATE: only the active response may reach a buffer
+ if(pl.byteLength)(sentences[idx]=sentences[idx]||[]).push(new Uint8Array(pl));
+ if(flags&1){const parts=sentences[idx]||[];const n=parts.reduce((a,p)=>a+p.length,0),all=new Uint8Array(n);let o=0;parts.forEach(p=>{all.set(p,o);o+=p.length});
+  ctx.decodeAudioData(all.buffer).then(b=>{if(active!==rid)return;ready[idx]=b;pump()}).catch(()=>{})}
+ if(flags&2)finalIdx=idx}
+function onMsg(m){const t=m.type;if(m.epoch!==undefined)epoch=Math.max(epoch,m.epoch);
+ if(t==='state')st(m.state);else if(t==='session.ready')log('u','Connected. STT '+(m.stt?'on':'OFF (type instead)')+', LLM '+(m.llm?'on':'OFF'));
+ else if(t==='transcript.final')log('u','You: '+m.text);
+ else if(t==='response.started'){if(active!==null){send({type:'error',code:'overlap'});return}active=m.response_id;window._pal=log('p','PAL: ')}
+ else if(t==='response.text_delta'){if(m.response_id===active&&window._pal)window._pal.textContent+=m.text}
+ else if(t==='tts.sentence'){metas[m.sentence_idx]={pause:m.pause_after_ms}}
+ else if(t==='response.cancelled'){if(active===m.response_id){tomb.add(m.response_id);active=null;resetPlayback()}tomb.add(m.response_id)}
+ else if(t==='error')log('u','⚠ '+m.code)}
+async function start(){if(ws)return;ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
+ stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+ const src=`class P extends AudioWorkletProcessor{constructor(){super();this.b=[];this.r=sampleRate/16000;this.a=0;this.s=0;this.n=0}
+ process(i){const c=i[0][0];if(!c)return true;for(let k=0;k<c.length;k++){this.s+=c[k];this.n++;this.a++;if(this.a>=this.r){this.b.push(this.s/this.n);this.s=0;this.n=0;this.a-=this.r}}
+ while(this.b.length>=320){const o=new Int16Array(320);let e=0;for(let k=0;k<320;k++){const v=Math.max(-1,Math.min(1,this.b[k]));o[k]=v*32767;e+=o[k]*o[k]}this.b.splice(0,320);this.port.postMessage({pcm:o.buffer,rms:Math.sqrt(e/320)},[o.buffer])}return true}}
+ registerProcessor('p',P)`;
+ await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([src],{type:'application/javascript'})));
+ node=new AudioWorkletNode(ctx,'p');ctx.createMediaStreamSource(stream).connect(node);
+ const h={};if($('tok').value)h.Authorization='Bearer '+$('tok').value;
+ const r=await fetch('/v1/voice/sessions',{method:'POST',headers:h});if(!r.ok){log('u','Session refused ('+r.status+')');return}
+ const j=await r.json();ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+j.ws_url);ws.binaryType='arraybuffer';
+ ws.onopen=()=>ws.send(JSON.stringify({type:'session.hello',ticket:j.ws_ticket}));
+ ws.onmessage=e=>typeof e.data==='string'?onMsg(JSON.parse(e.data)):onAudio(e.data);
+ ws.onclose=()=>{st('closed');ws=null};
+ node.port.onmessage=e=>{const{pcm,rms}=e.data;if(!ws||ws.readyState!==1)return;
+  const b=new ArrayBuffer(10+pcm.byteLength),dv=new DataView(b);dv.setUint8(0,1);dv.setUint8(1,1);dv.setUint32(2,++seq);dv.setUint32(6,(performance.now()|0)>>>0);
+  new Uint8Array(b,10).set(new Uint8Array(pcm));ws.send(b);
+  if(playing||active!==null){voicedRun=rms>Math.max(1500,noise*4)?voicedRun+1:0;if(voicedRun>=10&&playing){voicedRun=0;localBargeIn()}}   // 200 ms gate while PAL speaks
+  else{noise=.97*noise+.03*rms;voicedRun=0}}}
+$('go').onclick=()=>start().catch(e=>log('u','Start failed: '+e.message));
+$('stop').onclick=()=>{send({type:'session.end'});if(ws)ws.close();resetPlayback();active=null;if(stream)stream.getTracks().forEach(t=>t.stop());if(ctx)ctx.close();ws=null};
+$('send').onclick=()=>{const t=$('txt').value.trim();if(t){send({type:'user.text',text:t});$('txt').value=''}};
+</script></body></html>

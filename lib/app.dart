@@ -21,9 +21,7 @@ class TivaApp extends StatelessWidget {
             return const Scaffold(
               backgroundColor: TivaColors.background,
               body: Center(
-                child: CircularProgressIndicator(
-                  color: TivaColors.mint,
-                ),
+                child: CircularProgressIndicator(color: TivaColors.mint),
               ),
             );
           }

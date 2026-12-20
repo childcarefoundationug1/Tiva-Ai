@@ -6,10 +6,7 @@ const String tivaGeneralErrorMessage =
 const String tivaOfflineMessage =
     'Please check your internet connection and try again later.';
 
-void showTivaErrorNotice(
-  BuildContext context, {
-  required bool isOffline,
-}) {
+void showTivaErrorNotice(BuildContext context, {required bool isOffline}) {
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) return;
 
@@ -26,17 +23,13 @@ void showTivaErrorNotice(
             const SizedBox(
               width: 24,
               height: 24,
-              child: CustomPaint(
-                painter: _WifiOffPainter(),
-              ),
+              child: CustomPaint(painter: _WifiOffPainter()),
             ),
             const SizedBox(width: 12),
           ],
           Expanded(
             child: Text(
-              isOffline
-                  ? tivaOfflineMessage
-                  : tivaGeneralErrorMessage,
+              isOffline ? tivaOfflineMessage : tivaGeneralErrorMessage,
               style: const TextStyle(
                 color: Colors.white,
                 fontFamily: 'monospace',
@@ -111,11 +104,7 @@ class _WifiOffPainter extends CustomPainter {
       canvas.drawPath(path, paint);
     }
 
-    canvas.drawLine(
-      const Offset(2, 2),
-      const Offset(22, 22),
-      paint,
-    );
+    canvas.drawLine(const Offset(2, 2), const Offset(22, 22), paint);
 
     canvas.restore();
   }

@@ -2,14 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 
 /// Configure with --dart-define=TIVA_API_BASE_URL=...
 /// Private provider credentials must remain on the backend.
 class AiService {
-  AiService({http.Client? client})
-      : _client = client ?? http.Client();
+  AiService({http.Client? client}) : _client = client ?? http.Client();
 
   final http.Client _client;
 
@@ -30,9 +30,7 @@ class AiService {
 
     final uri = Uri.tryParse(base);
 
-    if (uri == null ||
-        uri.scheme != 'https' ||
-        uri.host.isEmpty) {
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
       throw AiServiceException(
         'TIVA Cloud API must use a valid HTTPS address.',
         showOriginalMessage: true,
@@ -98,11 +96,7 @@ class AiService {
       );
     }
 
-    if (!const {
-      'image/jpeg',
-      'image/png',
-      'image/webp',
-    }.contains(mimeType)) {
+    if (!const {'image/jpeg', 'image/png', 'image/webp'}.contains(mimeType)) {
       throw AiServiceException(
         'TIVA currently supports JPEG, PNG and WebP images.',
         showOriginalMessage: true,
@@ -206,9 +200,7 @@ class AiService {
     final decoded = jsonDecode(response.body);
 
     if (decoded is! Map || decoded['reply'] is! String) {
-      throw AiServiceException(
-        'The AI service returned an invalid response.',
-      );
+      throw AiServiceException('The AI service returned an invalid response.');
     }
 
     return (decoded['reply'] as String).trim();
@@ -221,18 +213,19 @@ class AiService {
     Future<void>? abortTrigger,
   }) async* {
     final headers = await _authenticatedHeaders();
-    final request = http.AbortableRequest(
-      'POST',
-      _endpoint('/v1/chat/stream'),
-      abortTrigger: abortTrigger,
-    )
-      ..headers.addAll(headers)
-      ..headers['Accept'] = 'text/event-stream'
-      ..body = jsonEncode({
-        'messages': messages,
-        'memories': memories.take(30).toList(),
-        'mode': mode,
-      });
+    final request =
+        http.AbortableRequest(
+            'POST',
+            _endpoint('/v1/chat/stream'),
+            abortTrigger: abortTrigger,
+          )
+          ..headers.addAll(headers)
+          ..headers['Accept'] = 'text/event-stream'
+          ..body = jsonEncode({
+            'messages': messages,
+            'memories': memories.take(30).toList(),
+            'mode': mode,
+          });
 
     late final http.StreamedResponse response;
     try {
@@ -250,9 +243,9 @@ class AiService {
     if (response.statusCode != 200) {
       late final String body;
       try {
-        body = await response.stream
-            .bytesToString()
-            .timeout(const Duration(seconds: 100));
+        body = await response.stream.bytesToString().timeout(
+          const Duration(seconds: 100),
+        );
       } on SocketException {
         throw AiServiceException('', isOffline: true);
       } on http.ClientException {
@@ -271,32 +264,33 @@ class AiService {
     var completed = false;
 
     try {
-        await for (final line in response.stream
-            .transform(utf8.decoder)
-            .transform(const LineSplitter())
-            .timeout(const Duration(seconds: 100))) {
-          if (!line.startsWith('data:')) continue;
+      await for (final line
+          in response.stream
+              .transform(utf8.decoder)
+              .transform(const LineSplitter())
+              .timeout(const Duration(seconds: 100))) {
+        if (!line.startsWith('data:')) continue;
 
-          final payload = line.substring(5).trim();
-          if (payload.isEmpty) continue;
+        final payload = line.substring(5).trim();
+        if (payload.isEmpty) continue;
 
-          final event = jsonDecode(payload);
+        final event = jsonDecode(payload);
 
-          if (event is! Map) continue;
+        if (event is! Map) continue;
 
-          if (event['error'] is String) {
-            throw AiServiceException(event['error'] as String);
-          }
-
-          if (event['text'] is String) {
-            yield event['text'] as String;
-          }
-
-          if (event['done'] == true) {
-            completed = true;
-            break;
-          }
+        if (event['error'] is String) {
+          throw AiServiceException(event['error'] as String);
         }
+
+        if (event['text'] is String) {
+          yield event['text'] as String;
+        }
+
+        if (event['done'] == true) {
+          completed = true;
+          break;
+        }
+      }
     } on SocketException {
       throw AiServiceException('', isOffline: true);
     } on http.ClientException {
@@ -310,6 +304,64 @@ class AiService {
         'The connection ended before TIVA completed its response. Please try again.',
       );
     }
+  }
+
+  Future<Uint8List> generateImage(String prompt) async {
+    final cleanPrompt = prompt.trim();
+
+    if (cleanPrompt.isEmpty || cleanPrompt.length > 2048) {
+      throw AiServiceException(
+        'Enter an image prompt containing 1–2048 characters.',
+        showOriginalMessage: true,
+      );
+    }
+
+    final uri = _endpoint('/v1/images/generate');
+    final headers = await _authenticatedHeaders();
+
+    late final http.Response response;
+
+    try {
+      response = await _client
+          .post(
+            uri,
+            headers: headers,
+            body: jsonEncode({'prompt': cleanPrompt, 'steps': 4}),
+          )
+          .timeout(const Duration(seconds: 180));
+    } on SocketException {
+      throw AiServiceException('', isOffline: true);
+    } on http.ClientException {
+      throw AiServiceException('', isOffline: true);
+    } on TimeoutException {
+      throw AiServiceException(
+        'Image generation took too long. Please try again.',
+        showOriginalMessage: true,
+      );
+    }
+
+    if (response.statusCode != 200) {
+      throw AiServiceException(
+        _readErrorMessage(
+          utf8.decode(response.bodyBytes, allowMalformed: true),
+          'Image generation failed with HTTP ${response.statusCode}.',
+        ),
+      );
+    }
+
+    final contentType = response.headers['content-type']?.toLowerCase() ?? '';
+    final bytes = response.bodyBytes;
+
+    if (!contentType.startsWith('image/jpeg') ||
+        bytes.length < 3 ||
+        bytes.length > 10 * 1024 * 1024 ||
+        bytes[0] != 0xFF ||
+        bytes[1] != 0xD8 ||
+        bytes[2] != 0xFF) {
+      throw AiServiceException('TIVA received an invalid generated image.');
+    }
+
+    return Uint8List.fromList(bytes);
   }
 
   void close() => _client.close();

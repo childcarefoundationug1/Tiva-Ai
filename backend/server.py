@@ -1,6 +1,9 @@
+import re
+from email.utils import parsedate_to_datetime
 #!/usr/bin/env python3
 """TIVA AI backend using Groq Cloud. Standard-library only."""
 
+import math
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +15,86 @@ PORT = int(os.getenv("TIVA_PORT", "8765"))
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 MODEL = os.getenv("TIVA_MODEL", "openai/gpt-oss-120b")
+
+
+def _parse_retry_seconds(value):
+    """Parse Groq Retry-After or rate-limit reset values."""
+    if not value:
+        return None
+
+    value = str(value).strip()
+
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+
+    try:
+        reset_at = parsedate_to_datetime(value)
+        if reset_at.tzinfo is None:
+            reset_at = reset_at.replace(tzinfo=timezone.utc)
+        return max(0.0, (reset_at - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        pass
+
+    units = {"d": 86400, "h": 3600, "m": 60, "s": 1, "ms": 0.001}
+    matches = re.findall(r"(\d+(?:\.\d+)?)\s*(ms|d|h|m|s)", value.lower())
+
+    if not matches:
+        return None
+
+    return sum(float(number) * units[unit] for number, unit in matches)
+
+
+def _format_retry_delay(headers):
+    """Format the actual retry delay supplied by Groq."""
+    headers = headers or {}
+
+    seconds = _parse_retry_seconds(headers.get("Retry-After"))
+
+    if seconds is None:
+        seconds = _parse_retry_seconds(
+            headers.get("x-ratelimit-reset-tokens")
+        )
+
+    if seconds is None:
+        seconds = _parse_retry_seconds(
+            headers.get("x-ratelimit-reset-requests")
+        )
+
+    if seconds is None:
+        return "a little later"
+
+    remaining = max(1, math.ceil(seconds))
+
+    days, remaining = divmod(remaining, 86400)
+    hours, remaining = divmod(remaining, 3600)
+    minutes, remaining = divmod(remaining, 60)
+
+    parts = []
+
+    if days:
+        parts.append(f"{days} {'day' if days == 1 else 'days'}")
+    if hours:
+        parts.append(f"{hours} {'hour' if hours == 1 else 'hours'}")
+    if minutes:
+        parts.append(f"{minutes} {'minute' if minutes == 1 else 'minutes'}")
+    if remaining and not days:
+        parts.append(
+            f"{remaining} {'second' if remaining == 1 else 'seconds'}"
+        )
+
+    return " and ".join(parts) if parts else "a few seconds"
+
+
+def _groq_rate_limit_message(headers):
+    delay = _format_retry_delay(headers)
+    return (
+        "💚 Oops! You've reached your AI usage limit for now. "
+        f"Please try again in {delay}. "
+        "I'll be right here when you're back! 😊✨"
+    )
+
 
 BASE_PERSONALITY = """You are Tiva, a personal AI companion.
 Be warm, clever, friendly, playful when appropriate, respectful and honest.
@@ -221,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
         except HTTPError as exc:
             if exc.code == 429:
                 self.send_json(429, {
-                    "detail": "Groq rate limit reached. Please wait for the free-tier limit to reset. TIVA will not switch to a paid provider."
+                    "detail": _groq_rate_limit_message(exc.headers)
                 })
             elif exc.code == 401:
                 self.send_json(502, {
@@ -416,7 +499,7 @@ class Handler(BaseHTTPRequestHandler):
         except HTTPError as exc:
             if stream_started:
                 detail = (
-                    "Groq rate limit reached. Wait for the free-tier reset."
+                    _groq_rate_limit_message(exc.headers)
                     if exc.code == 429
                     else f"Groq returned HTTP {exc.code}."
                 )
@@ -430,7 +513,7 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             elif exc.code == 429:
                 self.send_json(429, {
-                    "detail": "Groq rate limit reached. Wait for the free-tier reset. TIVA will not switch to a paid provider."
+                    "detail": _groq_rate_limit_message(exc.headers)
                 })
             elif exc.code in (401, 403):
                 self.send_json(502, {

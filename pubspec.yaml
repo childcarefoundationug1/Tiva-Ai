@@ -16,6 +16,7 @@ dependencies:
   firebase_auth: ^7.1.0
   google_sign_in: ^7.2.0
   shared_preferences: ^2.3.2
+  path_provider: ^2.1.5
   speech_to_text: 7.6.0-beta.4
   flutter_local_notifications: 19.5.0
   share_plus: ^13.3.1

@@ -1,11 +1,47 @@
 const MAX_EXPRESSION_LENGTH = 256;
 const MAX_TOKENS = 128;
 const MAX_DEPTH = 32;
+const MAX_EXPONENT = 1000;
+
+const CONSTANTS = {
+  pi: Math.PI,
+  e: Math.E
+};
+
+const FUNCTIONS = {
+  sqrt: { min: 1, max: 1, run: ([x]) => {
+    if (x < 0) throw new Error("Square root requires a non-negative number.");
+    return Math.sqrt(x);
+  }},
+  abs: { min: 1, max: 1, run: ([x]) => Math.abs(x) },
+  sin: { min: 1, max: 1, run: ([x]) => Math.sin(x) },
+  cos: { min: 1, max: 1, run: ([x]) => Math.cos(x) },
+  tan: { min: 1, max: 1, run: ([x]) => Math.tan(x) },
+  asin: { min: 1, max: 1, run: ([x]) => Math.asin(x) },
+  acos: { min: 1, max: 1, run: ([x]) => Math.acos(x) },
+  atan: { min: 1, max: 1, run: ([x]) => Math.atan(x) },
+  ln: { min: 1, max: 1, run: ([x]) => {
+    if (x <= 0) throw new Error("Natural logarithm requires a positive number.");
+    return Math.log(x);
+  }},
+  log: { min: 1, max: 2, run: ([x, base = 10]) => {
+    if (x <= 0 || base <= 0 || base === 1) {
+      throw new Error("Invalid logarithm arguments.");
+    }
+    return Math.log(x) / Math.log(base);
+  }},
+  exp: { min: 1, max: 1, run: ([x]) => Math.exp(x) },
+  floor: { min: 1, max: 1, run: ([x]) => Math.floor(x) },
+  ceil: { min: 1, max: 1, run: ([x]) => Math.ceil(x) },
+  round: { min: 1, max: 1, run: ([x]) => Math.round(x) },
+  min: { min: 1, max: 32, run: values => Math.min(...values) },
+  max: { min: 1, max: 32, run: values => Math.max(...values) }
+};
 
 function tokenize(expression) {
   if (
     typeof expression !== "string" ||
-    expression.length === 0 ||
+    expression.trim().length === 0 ||
     expression.length > MAX_EXPRESSION_LENGTH
   ) {
     throw new Error("Invalid calculator expression.");
@@ -29,21 +65,29 @@ function tokenize(expression) {
 
     if (number) {
       const value = Number(number[0]);
-
       if (!Number.isFinite(value)) {
         throw new Error("Invalid numeric value.");
       }
-
       tokens.push({ type: "number", value });
       position += number[0].length;
     } else {
-      const character = remaining[0];
+      const identifier = remaining.match(/^[a-zA-Z]+/);
 
-      if ("+-*/%^()".includes(character)) {
-        tokens.push({ type: character });
-        position += 1;
+      if (identifier) {
+        tokens.push({
+          type: "identifier",
+          value: identifier[0].toLowerCase()
+        });
+        position += identifier[0].length;
       } else {
-        throw new Error("Unsupported calculator expression.");
+        const character = remaining[0];
+
+        if ("+-*/%^(),".includes(character)) {
+          tokens.push({ type: character });
+          position += 1;
+        } else {
+          throw new Error("Unsupported calculator expression.");
+        }
       }
     }
 
@@ -68,7 +112,6 @@ function evaluate(expression) {
     if (!peek() || peek().type !== type) {
       throw new Error("Invalid calculator expression.");
     }
-
     return tokens[position++];
   }
 
@@ -76,18 +119,24 @@ function evaluate(expression) {
     if (!Number.isFinite(value)) {
       throw new Error("Calculation produced an invalid result.");
     }
-
     return value;
   }
 
-  function primary() {
-    depth += 1;
-
+  function nested(callback) {
+    depth++;
     if (depth > MAX_DEPTH) {
+      depth--;
       throw new Error("Calculator expression is too deeply nested.");
     }
-
     try {
+      return callback();
+    } finally {
+      depth--;
+    }
+  }
+
+  function primary() {
+    return nested(() => {
       if (peek()?.type === "number") {
         return consume("number").value;
       }
@@ -99,10 +148,40 @@ function evaluate(expression) {
         return value;
       }
 
-      throw new Error("Expected a number or parenthesized expression.");
-    } finally {
-      depth -= 1;
-    }
+      if (peek()?.type === "identifier") {
+        const name = consume("identifier").value;
+
+        if (peek()?.type !== "(") {
+          if (Object.hasOwn(CONSTANTS, name)) return CONSTANTS[name];
+          throw new Error(`Unknown mathematical constant: ${name}`);
+        }
+
+        const fn = FUNCTIONS[name];
+        if (!fn) throw new Error(`Unsupported mathematical function: ${name}`);
+
+        consume("(");
+        const args = [];
+
+        if (peek()?.type !== ")") {
+          args.push(addition());
+
+          while (peek()?.type === ",") {
+            consume(",");
+            args.push(addition());
+          }
+        }
+
+        consume(")");
+
+        if (args.length < fn.min || args.length > fn.max) {
+          throw new Error(`Invalid number of arguments for ${name}().`);
+        }
+
+        return checked(fn.run(args));
+      }
+
+      throw new Error("Expected a number, constant, function or parenthesized expression.");
+    });
   }
 
   function power() {
@@ -112,7 +191,7 @@ function evaluate(expression) {
       consume("^");
       const exponent = unary();
 
-      if (Math.abs(exponent) > 1000) {
+      if (Math.abs(exponent) > MAX_EXPONENT) {
         throw new Error("Exponent is outside the supported range.");
       }
 
@@ -143,10 +222,7 @@ function evaluate(expression) {
       const operator = tokens[position++].type;
       const right = unary();
 
-      if (
-        (operator === "/" || operator === "%") &&
-        right === 0
-      ) {
+      if ((operator === "/" || operator === "%") && right === 0) {
         throw new Error("Division by zero is not allowed.");
       }
 
@@ -167,9 +243,7 @@ function evaluate(expression) {
       const operator = tokens[position++].type;
       const right = multiplication();
 
-      value = checked(
-        operator === "+" ? value + right : value - right
-      );
+      value = checked(operator === "+" ? value + right : value - right);
     }
 
     return value;
@@ -185,11 +259,11 @@ function evaluate(expression) {
     throw new Error("Unexpected content in calculator expression.");
   }
 
-  return result;
+  return checked(result);
 }
 
 export function createCalculatorTool() {
-  return async (input) => {
+  return async input => {
     if (
       !input ||
       typeof input !== "object" ||
@@ -199,11 +273,9 @@ export function createCalculatorTool() {
       throw new Error("Calculator requires an expression string.");
     }
 
-    const result = evaluate(input.expression);
-
     return {
       expression: input.expression,
-      result
+      result: evaluate(input.expression)
     };
   };
 }

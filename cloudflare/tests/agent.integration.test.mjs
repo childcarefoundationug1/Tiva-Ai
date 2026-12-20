@@ -326,6 +326,96 @@ test("Agent endpoint safely rejects unexpected model response shapes", async () 
   assert.match(body, /could not complete this request/i);
 });
 
+
+test("Agent endpoint executes all three mathematics tools", async t => {
+  const cases = [
+    {
+      name: "scientific calculator",
+      tool: "calculator",
+      input: { expression: "sin(pi / 2)" },
+      expected: /"success":true/,
+      expectedValues: ["1"]
+    },
+    {
+      name: "statistics",
+      tool: "statistics",
+      input: { values: [1, 2, 3, 4] },
+      expected: /"success":true/,
+      expectedValues: ["2.5", "1.25"]
+    },
+    {
+      name: "equation solver",
+      tool: "equation_solver",
+      input: { a: 1, b: -5, c: 6 },
+      expected: /"success":true/,
+      expectedValues: ["2", "3"]
+    }
+  ];
+
+  for (const item of cases) {
+    await t.test(item.name, async () => {
+      let modelCalls = 0;
+      let receivedToolOutput = false;
+      let receivedToolRegistry = false;
+
+      const response = await invoke({
+        path: "/v1/agent",
+
+        aiRun: async (model, options) => {
+          modelCalls++;
+
+          assert.equal(model, "@cf/zai-org/glm-4.7-flash");
+
+          const messages = JSON.stringify(options.messages);
+
+          if (modelCalls === 1) {
+            receivedToolRegistry =
+              messages.includes("calculator") &&
+              messages.includes("statistics") &&
+              messages.includes("equation_solver") &&
+              messages.includes(item.tool);
+
+            return {
+              response: JSON.stringify({
+                type: "tool_plan",
+                steps: [{
+                  tool: item.tool,
+                  input: item.input
+                }]
+              })
+            };
+          }
+
+          receivedToolOutput =
+            messages.includes("UNTRUSTED TOOL OUTPUT") &&
+            messages.includes(item.tool) &&
+            item.expectedValues.every(value => messages.includes(value));
+
+          return {
+            response: JSON.stringify({
+              type: "final",
+              answer: `Successfully executed the ${item.name} tool.`
+            })
+          };
+        }
+      });
+
+      const data = await response.json();
+
+      assert.equal(response.status, 200);
+      assert.equal(data.success, true);
+      assert.equal(modelCalls, 2);
+      assert.equal(receivedToolRegistry, true);
+      assert.equal(receivedToolOutput, true);
+      assert.equal(data.agent.toolExecutions, 1);
+      assert.equal(
+        data.reply,
+        `Successfully executed the ${item.name} tool.`
+      );
+    });
+  }
+});
+
 test("Agent endpoint executes authorized Wikipedia research", async () => {
   let modelCalls = 0;
   let providerCalls = 0;

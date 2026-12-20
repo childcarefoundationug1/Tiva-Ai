@@ -768,6 +768,138 @@ async function vision(request, env) {
   }
 }
 
+
+const IMAGE_GENERATION_MODEL =
+  "@cf/black-forest-labs/flux-1-schnell";
+
+const MAX_GENERATED_IMAGE_BYTES = 10 * 1024 * 1024;
+
+async function generateImage(request, env) {
+  const auth = await authenticateRequest(request, env);
+
+  if (auth.response) return auth.response;
+
+  if (!env.AI || typeof env.AI.run !== "function") {
+    return jsonResponse({
+      success: false,
+      error: "Image generation is currently unavailable."
+    }, 503);
+  }
+
+  let body;
+
+  try {
+    body = await readLimitedJson(request, 16 * 1024);
+  } catch (error) {
+    const tooLarge = error.status === 413;
+
+    return jsonResponse({
+      success: false,
+      error: tooLarge
+        ? "Image generation request is too large."
+        : "Invalid image generation request."
+    }, tooLarge ? 413 : 400);
+  }
+
+  if (
+    !body ||
+    typeof body !== "object" ||
+    Array.isArray(body)
+  ) {
+    return jsonResponse({
+      success: false,
+      error: "Invalid image generation request."
+    }, 400);
+  }
+
+  const prompt = body.prompt;
+
+  if (
+    typeof prompt !== "string" ||
+    !prompt.trim() ||
+    prompt.length > 2048
+  ) {
+    return jsonResponse({
+      success: false,
+      error: "A prompt of up to 2048 characters is required."
+    }, 400);
+  }
+
+  const steps = body.steps === undefined ? 4 : body.steps;
+
+  if (
+    !Number.isInteger(steps) ||
+    steps < 1 ||
+    steps > 8
+  ) {
+    return jsonResponse({
+      success: false,
+      error: "Image generation steps must be an integer from 1 to 8."
+    }, 400);
+  }
+
+  try {
+    const result = await env.AI.run(
+      IMAGE_GENERATION_MODEL,
+      {
+        prompt: prompt.trim(),
+        steps
+      }
+    );
+
+    if (
+      typeof result?.image !== "string" ||
+      !result.image ||
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+        result.image
+      )
+    ) {
+      throw new Error("Invalid image response.");
+    }
+
+    const maximumBase64Length =
+      4 * Math.ceil(MAX_GENERATED_IMAGE_BYTES / 3);
+
+    if (result.image.length > maximumBase64Length) {
+      throw new Error("Generated image exceeds the permitted size.");
+    }
+
+    const binary = atob(result.image);
+    const bytes = Uint8Array.from(
+      binary,
+      character => character.charCodeAt(0)
+    );
+
+    if (
+      bytes.length < 3 ||
+      bytes.length > MAX_GENERATED_IMAGE_BYTES ||
+      bytes[0] !== 0xff ||
+      bytes[1] !== 0xd8 ||
+      bytes[2] !== 0xff
+    ) {
+      throw new Error("Generated image is not a valid JPEG.");
+    }
+
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": "image/jpeg",
+        "Content-Length": String(bytes.length),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": "inline; filename=\"tiva-generated.jpg\""
+      }
+    });
+  } catch {
+    console.error("TIVA image generation failed.");
+
+    return jsonResponse({
+      success: false,
+      error: "TIVA could not generate this image. Please try again."
+    }, 502);
+  }
+}
+
 async function chat(request, env, streaming) {
   const auth = await authenticateRequest(request, env);
 
@@ -1238,6 +1370,7 @@ async function handleRequest(request, env) {
 
   if (url.pathname === "/v1/agent") return agent(request, env);
   if (url.pathname === "/v1/vision") return vision(request, env);
+  if (url.pathname === "/v1/images/generate") return generateImage(request, env);
   if (url.pathname === "/v1/chat") return chat(request, env, false);
   if (url.pathname === "/v1/chat/stream") return chat(request, env, true);
   if (url.pathname === "/v1/tts") return synthesizeTtsResponse(request, env);
