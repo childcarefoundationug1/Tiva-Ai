@@ -1,0 +1,42 @@
+name: TIVA Dart Formatting Patch
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  format:
+    name: Format Dart Sources
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+
+      - name: Format Dart sources
+        run: dart format lib test
+
+      - name: Generate formatting patch
+        run: |
+          git diff --binary -- lib test > dart-format.patch
+          echo "===== PATCH SUMMARY ====="
+          git diff --stat -- lib test
+          echo "===== PATCH SIZE ====="
+          wc -c dart-format.patch
+
+      - name: Upload formatting patch
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiva-dart-format-patch
+          path: dart-format.patch
+          if-no-files-found: error
+          retention-days: 7
