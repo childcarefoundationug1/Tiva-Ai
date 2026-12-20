@@ -1574,7 +1574,6 @@ class ChatScreenState extends State<ChatScreen> {
     try {
       final selected = await FilePicker.pickFiles(
         type: FileType.any,
-        allowMultiple: true,
         dialogTitle: 'Select files for TIVA',
       );
 
