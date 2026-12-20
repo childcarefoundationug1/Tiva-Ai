@@ -3,21 +3,15 @@ class TivaSpeechNormalizer {
     var text = input;
 
     // Remove fenced code blocks and their contents.
-    text = text.replaceAll(
-      RegExp(r'```[\s\S]*?```'),
-      ' ',
-    );
+    text = text.replaceAll(RegExp(r'```[\s\S]*?```'), ' ');
 
     // Preserve inline code exactly as written.
     final inlineCode = <String, String>{};
-    text = text.replaceAllMapped(
-      RegExp(r'`([^`]*)`'),
-      (match) {
-        final token = 'TIVAINLINECODE${inlineCode.length}TOKEN';
-        inlineCode[token] = match.group(1) ?? '';
-        return token;
-      },
-    );
+    text = text.replaceAllMapped(RegExp(r'`([^`]*)`'), (match) {
+      final token = 'TIVAINLINECODE${inlineCode.length}TOKEN';
+      inlineCode[token] = match.group(1) ?? '';
+      return token;
+    });
 
     // Extract image descriptions before processing Markdown links.
     text = text.replaceAllMapped(
@@ -72,21 +66,27 @@ class TivaSpeechNormalizer {
 
     // Speak decimal digits individually after the decimal point.
     const digitWords = [
-      'zero', 'one', 'two', 'three', 'four',
-      'five', 'six', 'seven', 'eight', 'nine',
+      'zero',
+      'one',
+      'two',
+      'three',
+      'four',
+      'five',
+      'six',
+      'seven',
+      'eight',
+      'nine',
     ];
 
-    text = text.replaceAllMapped(
-      RegExp(r'\b(\d+)\.(\d+)\b'),
-      (match) {
-        final whole = match.group(1)!;
-        final decimal = match.group(2)!
-            .split('')
-            .map((digit) => digitWords[int.parse(digit)])
-            .join(' ');
-        return '$whole point $decimal';
-      },
-    );
+    text = text.replaceAllMapped(RegExp(r'\b(\d+)\.(\d+)\b'), (match) {
+      final whole = match.group(1)!;
+      final decimal = match
+          .group(2)!
+          .split('')
+          .map((digit) => digitWords[int.parse(digit)])
+          .join(' ');
+      return '$whole point $decimal';
+    });
 
     // Parentheses are structural outside protected inline code.
     text = text.replaceAll(RegExp(r'[()]'), ' ');
@@ -106,22 +106,10 @@ class TivaSpeechNormalizer {
         .replaceAll('/', ' divided by ');
 
     // Remove heading, quote and list markers.
-    text = text.replaceAll(
-      RegExp(r'^\s{0,3}#{1,6}\s*', multiLine: true),
-      '',
-    );
-    text = text.replaceAll(
-      RegExp(r'^\s*>\s?', multiLine: true),
-      '',
-    );
-    text = text.replaceAll(
-      RegExp(r'^\s*[-+*]\s+', multiLine: true),
-      '',
-    );
-    text = text.replaceAll(
-      RegExp(r'^\s*\d+[.)]\s+', multiLine: true),
-      '',
-    );
+    text = text.replaceAll(RegExp(r'^\s{0,3}#{1,6}\s*', multiLine: true), '');
+    text = text.replaceAll(RegExp(r'^\s*>\s?', multiLine: true), '');
+    text = text.replaceAll(RegExp(r'^\s*[-+*]\s+', multiLine: true), '');
+    text = text.replaceAll(RegExp(r'^\s*\d+[.)]\s+', multiLine: true), '');
 
     // Remove Markdown emphasis markers.
     text = text
@@ -132,10 +120,7 @@ class TivaSpeechNormalizer {
         .replaceAll('_', '');
 
     // Remove remaining LaTeX formatting commands and braces.
-    text = text.replaceAll(
-      RegExp(r'\\[a-zA-Z]+'),
-      ' ',
-    );
+    text = text.replaceAll(RegExp(r'\\[a-zA-Z]+'), ' ');
     text = text.replaceAll(RegExp(r'[{}]'), ' ');
 
     // Normalize whitespace.

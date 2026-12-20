@@ -5,8 +5,7 @@ import 'package:http/http.dart' as http;
 /// Retrieves real service health from the TIVA Cloudflare Worker.
 /// It does not claim to inspect source files stored on the user's device.
 class DeveloperService {
-  DeveloperService({http.Client? client})
-      : _client = client ?? http.Client();
+  DeveloperService({http.Client? client}) : _client = client ?? http.Client();
 
   final http.Client _client;
 
@@ -48,8 +47,7 @@ class DeveloperService {
 
       final dynamic decoded = jsonDecode(response.body);
 
-      if (decoded is! Map<String, dynamic> ||
-          decoded['success'] != true) {
+      if (decoded is! Map<String, dynamic> || decoded['success'] != true) {
         throw DeveloperServiceException(
           'The Cloudflare Worker returned an invalid health report.',
         );
@@ -76,8 +74,7 @@ class DeveloperService {
         {
           'severity': 'information',
           'category': 'project_diagnostics',
-          'message':
-              'Local source files have not been inspected by this cloud health check.',
+          'message': 'Local source files have not been inspected by this cloud health check.',
         },
       ];
 
@@ -88,8 +85,7 @@ class DeveloperService {
         'version': decoded['version']?.toString() ?? 'unknown',
         'summary': {
           'errors': 0,
-          'warnings': (serviceOnline ? 0 : 1) +
-              (aiConnected ? 0 : 1),
+          'warnings': (serviceOnline ? 0 : 1) + (aiConnected ? 0 : 1),
           'information': analysis.length,
         },
         'github_actions': {
@@ -104,8 +100,7 @@ class DeveloperService {
           'status': decoded['status']?.toString() ?? 'unknown',
           'ai': decoded['ai']?.toString() ?? 'unknown',
           'model': decoded['model']?.toString() ?? 'unknown',
-          'authentication':
-              decoded['authentication']?.toString() ?? 'unknown',
+          'authentication': decoded['authentication']?.toString() ?? 'unknown',
         },
       };
     } on DeveloperServiceException {

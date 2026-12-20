@@ -49,10 +49,8 @@ class VoiceService {
     if (!ready) return false;
 
     await _speech.listen(
-      onResult: (result) => onResult(
-        result.recognizedWords,
-        result.finalResult,
-      ),
+      onResult: (result) =>
+          onResult(result.recognizedWords, result.finalResult),
       onSoundLevelChange: onSoundLevel,
       listenFor: continuous
           ? const Duration(hours: 1)
@@ -112,17 +110,18 @@ class VoiceService {
 
       if (generation != _speechGeneration) return;
 
-      final request = http.AbortableRequest(
-        'POST',
-        _ttsEndpoint(),
-        abortTrigger: abort.future,
-      )
-        ..headers.addAll({
-          'Content-Type': 'application/json',
-          'Accept': 'audio/mpeg',
-          'Authorization': 'Bearer $token',
-        })
-        ..body = jsonEncode({'text': spokenText});
+      final request =
+          http.AbortableRequest(
+              'POST',
+              _ttsEndpoint(),
+              abortTrigger: abort.future,
+            )
+            ..headers.addAll({
+              'Content-Type': 'application/json',
+              'Accept': 'audio/mpeg',
+              'Authorization': 'Bearer $token',
+            })
+            ..body = jsonEncode({'text': spokenText});
 
       final streamed = await _client
           .send(request)
@@ -131,9 +130,9 @@ class VoiceService {
       if (generation != _speechGeneration) return;
 
       if (streamed.statusCode != 200) {
-        final responseBytes = await streamed.stream
-            .toBytes()
-            .timeout(const Duration(seconds: 40));
+        final responseBytes = await streamed.stream.toBytes().timeout(
+          const Duration(seconds: 40),
+        );
 
         String message = 'TIVA speech generation failed.';
 
@@ -213,12 +212,10 @@ class VoiceService {
   }
 }
 
-
 /// Streams Edge TTS MP3 chunks directly into just_audio.
 // ignore: experimental_member_use
 class _TtsStreamAudioSource extends StreamAudioSource {
-  final StreamController<List<int>> _controller =
-      StreamController<List<int>>();
+  final StreamController<List<int>> _controller = StreamController<List<int>>();
 
   final Completer<void> _firstChunk = Completer<void>();
 
@@ -257,9 +254,7 @@ class _TtsStreamAudioSource extends StreamAudioSource {
   }
 
   Future<void> waitForFirstChunk() {
-    return _firstChunk.future.timeout(
-      const Duration(seconds: 40),
-    );
+    return _firstChunk.future.timeout(const Duration(seconds: 40));
   }
 
   @override

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../theme/tiva_theme.dart';
 
 class GlassPanel extends StatelessWidget {
@@ -26,9 +27,7 @@ class GlassPanel extends StatelessWidget {
       decoration: BoxDecoration(
         color: TivaColors.surface,
         borderRadius: radius,
-        border: Border.all(
-          color: Colors.white.withValues(alpha: .07),
-        ),
+        border: Border.all(color: Colors.white.withValues(alpha: .07)),
       ),
       child: child,
     );
@@ -64,9 +63,6 @@ class TivaBackdrop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ColoredBox(
-      color: TivaColors.background,
-      child: child,
-    );
+    return ColoredBox(color: TivaColors.background, child: child);
   }
 }

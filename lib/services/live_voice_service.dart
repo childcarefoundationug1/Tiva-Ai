@@ -14,9 +14,9 @@ class LiveVoiceService {
     http.Client? client,
     AudioRecorder? recorder,
     AudioPlayer? player,
-  })  : _client = client ?? http.Client(),
-        _recorder = recorder ?? AudioRecorder(),
-        _player = player ?? AudioPlayer();
+  }) : _client = client ?? http.Client(),
+       _recorder = recorder ?? AudioRecorder(),
+       _player = player ?? AudioPlayer();
 
   static const String _baseUrl = String.fromEnvironment(
     'TIVA_API_BASE_URL',
@@ -164,8 +164,7 @@ class LiveVoiceService {
 
       await _player.setReleaseMode(ReleaseMode.stop);
 
-      _playerCompleteSubscription =
-          _player.onPlayerComplete.listen((_) {
+      _playerCompleteSubscription = _player.onPlayerComplete.listen((_) {
         _handleSentenceCompleted();
       });
 
@@ -267,8 +266,7 @@ class LiveVoiceService {
     // Slowly track quiet room noise. A steady background hum therefore
     // becomes the floor instead of holding the orb permanently active.
     if (rms < math.max(900, _estimatedNoiseRms * 2.0)) {
-      _estimatedNoiseRms =
-          (_estimatedNoiseRms * 0.96) + (rms * 0.04);
+      _estimatedNoiseRms = (_estimatedNoiseRms * 0.96) + (rms * 0.04);
     }
 
     final gate = math.max(180.0, _estimatedNoiseRms * 1.45);
@@ -374,11 +372,7 @@ class LiveVoiceService {
     view.setUint8(0, 1);
     view.setUint8(1, 0x01);
     view.setUint32(2, _frameSequence++, Endian.big);
-    view.setUint32(
-      6,
-      _captureClock?.elapsedMilliseconds ?? 0,
-      Endian.big,
-    );
+    view.setUint32(6, _captureClock?.elapsedMilliseconds ?? 0, Endian.big);
 
     frame.setRange(_uplinkHeaderBytes, frame.length, pcm);
 
@@ -432,10 +426,7 @@ class LiveVoiceService {
       }
 
       if (type == 'response.completed') {
-        final id = event['responseId'];
-        if (id is! int || id == _activeResponseId) {
-          _responseActive = false;
-        }
+        // Keep the response active until its audio has actually finished.
       }
 
       if (type == 'response.finished') {
@@ -445,6 +436,13 @@ class LiveVoiceService {
         if (id is int && count is int) {
           _expectedSentences[id] = count;
           _tryFinishResponse(id);
+        }
+      }
+
+      if (type == 'response.error') {
+        final id = event['responseId'];
+        if (id is! int || id == _activeResponseId) {
+          _responseActive = false;
         }
       }
 
@@ -534,7 +532,8 @@ class LiveVoiceService {
   }
 
   Future<void> _playNextSentence() async {
-    if (_playing || _playbackPaused || _playQueue.isEmpty || !_connected) return;
+    if (_playing || _playbackPaused || _playQueue.isEmpty || !_connected)
+      return;
 
     final sentence = _playQueue.removeAt(0);
 
@@ -581,8 +580,7 @@ class LiveVoiceService {
     _sendPlaybackProgress();
 
     final responseId = _activeResponseId;
-    _playedSentences[responseId] =
-        (_playedSentences[responseId] ?? 0) + 1;
+    _playedSentences[responseId] = (_playedSentences[responseId] ?? 0) + 1;
 
     _playing = false;
     _emit('audio.completed', {'responseId': responseId});
@@ -596,21 +594,25 @@ class LiveVoiceService {
 
     if (expected == null || played < expected) return;
 
-    final hasQueuedAudio =
-        _playQueue.any((item) => item.responseId == responseId);
+    final hasQueuedAudio = _playQueue.any(
+      (item) => item.responseId == responseId,
+    );
 
-    if (hasQueuedAudio ||
-        (_playing && _activeResponseId == responseId)) {
+    if (hasQueuedAudio || (_playing && _activeResponseId == responseId)) {
       return;
     }
 
-    _sendControl({
-      'type': 'playback.finished',
-      'responseId': responseId,
-    });
+    _sendControl({'type': 'playback.finished', 'responseId': responseId});
 
     _expectedSentences.remove(responseId);
     _playedSentences.remove(responseId);
+
+    if (responseId == _activeResponseId) {
+      _responseActive = false;
+      _emit('response.playback_completed', {
+        'responseId': responseId,
+      });
+    }
   }
 
   Future<void> _startMicrophoneSafely() async {
@@ -684,9 +686,7 @@ class LiveVoiceService {
     }
   }
 
-  Future<void> _stopPlaybackForInterruption({
-    bool sendProgress = true,
-  }) async {
+  Future<void> _stopPlaybackForInterruption({bool sendProgress = true}) async {
     _playbackPaused = false;
     _progressTimer?.cancel();
 
@@ -706,9 +706,7 @@ class LiveVoiceService {
   bool _sendControl(Map<String, dynamic> message) {
     final socket = _socket;
 
-    if (socket == null ||
-        !_connected ||
-        socket.readyState != WebSocket.open) {
+    if (socket == null || !_connected || socket.readyState != WebSocket.open) {
       return false;
     }
 
@@ -716,10 +714,9 @@ class LiveVoiceService {
       socket.add(jsonEncode(message));
       return true;
     } catch (error) {
-      _emit(
-        'error',
-        {'message': 'Could not send a Live Voice control event: $error'},
-      );
+      _emit('error', {
+        'message': 'Could not send a Live Voice control event: $error',
+      });
       return false;
     }
   }
@@ -770,10 +767,7 @@ class LiveVoiceService {
       throw StateError('TIVA Live Voice is muted.');
     }
 
-    final sent = _sendControl({
-      'type': 'transcript.submit',
-      'text': clean,
-    });
+    final sent = _sendControl({'type': 'transcript.submit', 'text': clean});
 
     if (!sent) {
       throw StateError(

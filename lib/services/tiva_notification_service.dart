@@ -5,8 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class TivaNotificationService with WidgetsBindingObserver {
   TivaNotificationService._();
 
-  static final TivaNotificationService instance =
-      TivaNotificationService._();
+  static final TivaNotificationService instance = TivaNotificationService._();
 
   static const String preferenceKey = 'tiva_notifications_enabled_v1';
   static const String channelId = 'tiva_ai_replies';
@@ -48,9 +47,10 @@ class TivaNotificationService with WidgetsBindingObserver {
     _initialized = true;
   }
 
-  AndroidFlutterLocalNotificationsPlugin? get _androidPlugin =>
-      _plugin.resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>();
+  AndroidFlutterLocalNotificationsPlugin? get _androidPlugin => _plugin
+      .resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin
+      >();
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -85,8 +85,7 @@ class TivaNotificationService with WidgetsBindingObserver {
     try {
       await android.requestNotificationsPermission();
 
-      final granted =
-          await android.areNotificationsEnabled() ?? false;
+      final granted = await android.areNotificationsEnabled() ?? false;
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(preferenceKey, granted);
@@ -112,8 +111,9 @@ class TivaNotificationService with WidgetsBindingObserver {
         ? '${cleanReply.substring(0, 117)}...'
         : cleanReply;
 
-    final notificationId =
-        DateTime.now().millisecondsSinceEpoch.remainder(2147483647);
+    final notificationId = DateTime.now().millisecondsSinceEpoch.remainder(
+      2147483647,
+    );
 
     await _plugin.show(
       notificationId,

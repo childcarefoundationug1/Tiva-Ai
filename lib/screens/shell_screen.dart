@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../theme/tiva_theme.dart';
 import '../widgets/glass_panel.dart';
 import 'home_screen.dart';
@@ -169,9 +170,7 @@ class _ShellScreenState extends State<ShellScreen> {
         onVoiceInput: openHomeVoiceInput,
         onVoiceMode: openLiveVoice,
       ),
-      ChatScreen(
-        key: chatKey,
-      ),
+      ChatScreen(key: chatKey),
       const SizedBox.shrink(),
       const SizedBox.shrink(),
       const MemoryScreen(),
@@ -187,21 +186,14 @@ class _ShellScreenState extends State<ShellScreen> {
         child: SafeArea(
           child: Column(
             children: [
-              _TopBar(
-                onMenu: showMenu,
-                onNewChat: startNewChat,
-              ),
+              _TopBar(onMenu: showMenu, onNewChat: startNewChat),
               Expanded(
-                child: IndexedStack(
-                  index: index,
-                  children: pages,
-                ),
+                child: IndexedStack(index: index, children: pages),
               ),
             ],
           ),
         ),
       ),
-
     );
   }
 }
@@ -210,10 +202,7 @@ class _TopBar extends StatelessWidget {
   final VoidCallback onMenu;
   final VoidCallback onNewChat;
 
-  const _TopBar({
-    required this.onMenu,
-    required this.onNewChat,
-  });
+  const _TopBar({required this.onMenu, required this.onNewChat});
 
   @override
   Widget build(BuildContext context) {

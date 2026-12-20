@@ -224,10 +224,7 @@ class _DeveloperScreenState extends State<DeveloperScreen> {
                 ),
                 Text(
                   'TIVA Developer Diagnostics v${_report?['version'] ?? '-'}',
-                  style: const TextStyle(
-                    color: TivaColors.muted,
-                    fontSize: 10,
-                  ),
+                  style: const TextStyle(color: TivaColors.muted, fontSize: 10),
                 ),
               ],
             ),
@@ -340,10 +337,7 @@ class _DeveloperScreenState extends State<DeveloperScreen> {
               const SizedBox(width: 5),
               Text(
                 matches ? 'Commit verified' : 'Commit not verified',
-                style: const TextStyle(
-                  color: TivaColors.muted,
-                  fontSize: 10,
-                ),
+                style: const TextStyle(color: TivaColors.muted, fontSize: 10),
               ),
             ],
           ),
@@ -372,10 +366,7 @@ class _DeveloperScreenState extends State<DeveloperScreen> {
             ),
           ),
           Expanded(
-            child: SelectableText(
-              value,
-              style: const TextStyle(fontSize: 10),
-            ),
+            child: SelectableText(value, style: const TextStyle(fontSize: 10)),
           ),
         ],
       ),
@@ -428,8 +419,8 @@ class _DeveloperScreenState extends State<DeveloperScreen> {
       severity == 'ERROR'
           ? 'failed'
           : severity == 'WARNING'
-              ? 'attention_required'
-              : 'healthy',
+          ? 'attention_required'
+          : 'healthy',
     );
 
     final file = finding['file']?.toString();
@@ -472,10 +463,7 @@ class _DeveloperScreenState extends State<DeveloperScreen> {
               const SizedBox(height: 9),
               Text(
                 '$file${line == null ? '' : ':$line'}',
-                style: const TextStyle(
-                  color: TivaColors.cyan,
-                  fontSize: 10,
-                ),
+                style: const TextStyle(color: TivaColors.cyan, fontSize: 10),
               ),
             ],
             if (finding['explanation'] != null) ...[

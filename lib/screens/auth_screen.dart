@@ -13,8 +13,7 @@ class AuthScreen extends StatefulWidget {
   State<AuthScreen> createState() => _AuthScreenState();
 }
 
-class _AuthScreenState extends State<AuthScreen>
-    with TickerProviderStateMixin {
+class _AuthScreenState extends State<AuthScreen> with TickerProviderStateMixin {
   static const Color _background = Color(0xFF020805);
   // ignore: unused_field
   static const Color _surface = Color(0xFF0A1710);
@@ -25,8 +24,9 @@ class _AuthScreenState extends State<AuthScreen>
   static const String _rememberEmailKey = 'tiva_remembered_email_v1';
   static const String _rememberEnabledKey = 'tiva_remember_enabled_v1';
 
-  static const String _googleServerClientId =
-      String.fromEnvironment('GOOGLE_SERVER_CLIENT_ID');
+  static const String _googleServerClientId = String.fromEnvironment(
+    'GOOGLE_SERVER_CLIENT_ID',
+  );
 
   final _formKey = GlobalKey<FormState>();
   final _email = TextEditingController();
@@ -44,7 +44,6 @@ class _AuthScreenState extends State<AuthScreen>
   bool _googleInitialized = false;
 
   String? _error;
-
 
   @override
   void initState() {
@@ -87,7 +86,6 @@ class _AuthScreenState extends State<AuthScreen>
     });
   }
 
-
   Future<void> _saveRememberedAccount() async {
     final prefs = await SharedPreferences.getInstance();
 
@@ -123,10 +121,7 @@ class _AuthScreenState extends State<AuthScreen>
           password: password,
         );
       } else {
-        await auth.signInWithEmailAndPassword(
-          email: email,
-          password: password,
-        );
+        await auth.signInWithEmailAndPassword(email: email, password: password);
       }
     } on FirebaseAuthException catch (e) {
       if (mounted) setState(() => _error = _messageFor(e.code));
@@ -214,9 +209,7 @@ class _AuthScreenState extends State<AuthScreen>
       final google = GoogleSignIn.instance;
 
       if (!_googleInitialized) {
-        await google.initialize(
-          serverClientId: _googleServerClientId,
-        );
+        await google.initialize(serverClientId: _googleServerClientId);
         _googleInitialized = true;
       }
 
@@ -230,9 +223,7 @@ class _AuthScreenState extends State<AuthScreen>
         );
       }
 
-      final credential = GoogleAuthProvider.credential(
-        idToken: idToken,
-      );
+      final credential = GoogleAuthProvider.credential(idToken: idToken);
 
       await FirebaseAuth.instance.signInWithCredential(credential);
     } on FirebaseAuthException catch (e) {
@@ -268,10 +259,7 @@ class _AuthScreenState extends State<AuthScreen>
       suffixIcon: suffix,
       filled: true,
       isDense: true,
-      contentPadding: const EdgeInsets.symmetric(
-        horizontal: 12,
-        vertical: 12,
-      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       fillColor: const Color(0xFF07150D).withValues(alpha: 0.82),
       labelStyle: const TextStyle(color: _muted),
       enabledBorder: OutlineInputBorder(
@@ -293,8 +281,6 @@ class _AuthScreenState extends State<AuthScreen>
     );
   }
 
-
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -304,10 +290,7 @@ class _AuthScreenState extends State<AuthScreen>
         children: [
           Positioned.fill(
             child: AnimatedBuilder(
-              animation: Listenable.merge([
-                _lampAnimation,
-                _dustAnimation,
-              ]),
+              animation: Listenable.merge([_lampAnimation, _dustAnimation]),
               builder: (context, child) {
                 return CustomPaint(
                   painter: _GreenGlassOrbPainter(
@@ -334,9 +317,7 @@ class _AuthScreenState extends State<AuthScreen>
                     ),
                     child: Center(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          maxWidth: 430,
-                        ),
+                        constraints: const BoxConstraints(maxWidth: 430),
                         child: _buildLoginPanel(),
                       ),
                     ),
@@ -360,10 +341,7 @@ class _AuthScreenState extends State<AuthScreen>
           decoration: BoxDecoration(
             color: const Color(0xC9081B10),
             borderRadius: BorderRadius.circular(19),
-            border: Border.all(
-              color: _mint.withValues(alpha: 0.25),
-              width: 1,
-            ),
+            border: Border.all(color: _mint.withValues(alpha: 0.25), width: 1),
             boxShadow: [
               BoxShadow(
                 color: _neon.withValues(alpha: 0.09),
@@ -435,8 +413,9 @@ class _AuthScreenState extends State<AuthScreen>
                 TextFormField(
                   controller: _password,
                   obscureText: _obscurePassword,
-                  textInputAction:
-                      _registering ? TextInputAction.next : TextInputAction.done,
+                  textInputAction: _registering
+                      ? TextInputAction.next
+                      : TextInputAction.done,
                   autofillHints: [
                     _registering
                         ? AutofillHints.newPassword
@@ -491,8 +470,7 @@ class _AuthScreenState extends State<AuthScreen>
                       suffix: IconButton(
                         onPressed: () {
                           setState(() {
-                            _obscureConfirmPassword =
-                                !_obscureConfirmPassword;
+                            _obscureConfirmPassword = !_obscureConfirmPassword;
                           });
                         },
                         icon: Icon(
@@ -540,8 +518,7 @@ class _AuthScreenState extends State<AuthScreen>
                     style: FilledButton.styleFrom(
                       backgroundColor: _neon,
                       foregroundColor: _background,
-                      disabledBackgroundColor:
-                          _neon.withValues(alpha: 0.4),
+                      disabledBackgroundColor: _neon.withValues(alpha: 0.4),
                       shape: const StadiumBorder(),
                       elevation: 8,
                       shadowColor: _neon.withValues(alpha: 0.30),
@@ -684,32 +661,19 @@ class _AuthScreenState extends State<AuthScreen>
         foregroundColor: Colors.white,
         side: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
         padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 8),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     );
   }
 }
 
-
-
-
 class _GreenGlassOrbPainter extends CustomPainter {
-  const _GreenGlassOrbPainter({
-    required this.phase,
-    required this.pulse,
-  });
+  const _GreenGlassOrbPainter({required this.phase, required this.pulse});
 
   final double phase;
   final double pulse;
 
-  void _drawOrb(
-    Canvas canvas,
-    Offset center,
-    double radius,
-    double shimmer,
-  ) {
+  void _drawOrb(Canvas canvas, Offset center, double radius, double shimmer) {
     final rect = Rect.fromCircle(center: center, radius: radius);
 
     canvas.drawCircle(
@@ -717,10 +681,7 @@ class _GreenGlassOrbPainter extends CustomPainter {
       radius * 1.12,
       Paint()
         ..color = const Color(0xFF75FF3D).withValues(alpha: 0.12)
-        ..maskFilter = MaskFilter.blur(
-          BlurStyle.normal,
-          radius * 0.42,
-        ),
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, radius * 0.42),
     );
 
     canvas.drawCircle(
@@ -750,10 +711,7 @@ class _GreenGlassOrbPainter extends CustomPainter {
       radius * 0.19,
       Paint()
         ..color = Colors.white.withValues(alpha: 0.62)
-        ..maskFilter = MaskFilter.blur(
-          BlurStyle.normal,
-          radius * 0.12,
-        ),
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, radius * 0.12),
     );
 
     canvas.drawArc(

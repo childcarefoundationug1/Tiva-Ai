@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../theme/tiva_theme.dart';
 
 class HomeScreen extends StatelessWidget {
@@ -58,10 +59,7 @@ class HomeScreen extends StatelessWidget {
         const SizedBox(height: 12),
         const Text(
           'Ask TIVA anything.',
-          style: TextStyle(
-            color: TivaColors.muted,
-            fontSize: 15,
-          ),
+          style: TextStyle(color: TivaColors.muted, fontSize: 15),
         ),
         const SizedBox(height: 27),
         Padding(
@@ -127,18 +125,16 @@ class HomeScreen extends StatelessWidget {
             decoration: BoxDecoration(
               color: TivaColors.surface,
               borderRadius: BorderRadius.circular(28),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: .12),
-              ),
+              border: Border.all(color: Colors.white.withValues(alpha: .12)),
             ),
             child: Row(
               children: [
                 IconButton(
-                    tooltip: 'More actions',
-                    onPressed: onAddAction,
-                    icon: const Icon(Icons.add_rounded),
-                  ),
-                  Expanded(
+                  tooltip: 'More actions',
+                  onPressed: onAddAction,
+                  icon: const Icon(Icons.add_rounded),
+                ),
+                Expanded(
                   child: TextField(
                     controller: controller,
                     minLines: 1,
