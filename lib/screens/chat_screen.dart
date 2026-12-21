@@ -1300,12 +1300,13 @@ class ChatScreenState extends State<ChatScreen> {
 
       final serviceError = e is AiServiceException ? e : null;
 
+      final partialResponseIndex = responseMessageIndex;
       final partialResponsePreserved =
-          responseMessageIndex != null &&
-          responseMessageIndex >= 0 &&
-          responseMessageIndex < messages.length &&
-          messages[responseMessageIndex].role == 'assistant' &&
-          messages[responseMessageIndex].content.trim().isNotEmpty;
+          partialResponseIndex != null &&
+          partialResponseIndex >= 0 &&
+          partialResponseIndex < messages.length &&
+          messages[partialResponseIndex].role == 'assistant' &&
+          messages[partialResponseIndex].content.trim().isNotEmpty;
 
       setState(() {
         sending = false;
