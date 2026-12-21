@@ -170,6 +170,8 @@ class ChatScreenState extends State<ChatScreen> {
                 (a) => <String, String>{
                   'name': a['name']?.toString() ?? '',
                   'extension': a['extension']?.toString() ?? '',
+                  if (a['path'] is String)
+                    'path': a['path'].toString(),
                 },
               )
               .where((a) => a['name']!.isNotEmpty)
@@ -189,7 +191,12 @@ class ChatScreenState extends State<ChatScreen> {
             imagePath: m['imagePath']?.toString(),
             isGeneratingImage: false,
           );
-        }),
+        }).where(
+          (message) =>
+              message.content.isNotEmpty ||
+              message.imagePath != null ||
+              message.attachments.isNotEmpty,
+        ),
       );
   }
 
@@ -505,7 +512,9 @@ class ChatScreenState extends State<ChatScreen> {
     setState(() {
       if (messages.isEmpty && conversationTitle == 'New conversation') {
         final clean = prompt.replaceAll(RegExp(r'\s+'), ' ').trim();
-        conversationTitle = clean.length > 30
+        conversationTitle = clean.isEmpty
+            ? 'Image conversation'
+            : clean.length > 30
             ? '${clean.substring(0, 30)}…'
             : clean;
       }
@@ -612,6 +621,54 @@ class ChatScreenState extends State<ChatScreen> {
     if (mounted) _scrollToBottom();
   }
 
+  void _openImageViewer(String path) {
+    if (!File(path).existsSync()) return;
+
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black,
+      builder: (dialogContext) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: EdgeInsets.zero,
+        child: SafeArea(
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: InteractiveViewer(
+                  minScale: 0.5,
+                  maxScale: 5,
+                  child: Center(
+                    child: Image.file(
+                      File(path),
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const Text(
+                        'Image unavailable',
+                        style: TextStyle(color: Colors.white),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 8,
+                right: 8,
+                child: IconButton(
+                  tooltip: 'Close image',
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    color: Colors.white,
+                    size: 28,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> send() async {
     if (sending) return;
 
@@ -641,16 +698,7 @@ class ChatScreenState extends State<ChatScreen> {
 
     final text = controller.text.trim();
 
-    if (text.isEmpty) {
-      if (_pendingAttachments.isNotEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Write a message before sending your files.'),
-          ),
-        );
-      }
-      return;
-    }
+    if (text.isEmpty && _pendingAttachments.isEmpty) return;
 
     final visionAttachments = <_PickedAttachment>[];
 
@@ -703,6 +751,135 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
+    const supportedImageExtensions = {'jpg', 'jpeg', 'png', 'webp'};
+
+    _ChatMessage? imageContextMessage;
+
+    if (editingIndex != null) {
+      final editedMessage = messages[editingIndex];
+
+      final editedMessageHasImage = editedMessage.attachments.any(
+        (attachment) => supportedImageExtensions.contains(
+          (attachment['extension'] ?? '').toLowerCase(),
+        ),
+      );
+
+      if (editedMessageHasImage) {
+        imageContextMessage = editedMessage;
+      } else {
+        // Editing a text-only follow-up must retain its earlier image context.
+        for (var index = editingIndex - 1; index >= 0; index--) {
+          final candidate = messages[index];
+
+          if (candidate.role != 'user') continue;
+
+          final containsSupportedImage = candidate.attachments.any(
+            (attachment) => supportedImageExtensions.contains(
+              (attachment['extension'] ?? '').toLowerCase(),
+            ),
+          );
+
+          if (containsSupportedImage) {
+            imageContextMessage = candidate;
+            break;
+          }
+        }
+      }
+    } else if (_pendingAttachments.isEmpty) {
+      // Reuse the latest earlier user image for text-only follow-up questions.
+      for (final message in messages.reversed) {
+        if (message.role != 'user') continue;
+
+        final containsSupportedImage = message.attachments.any(
+          (attachment) => supportedImageExtensions.contains(
+            (attachment['extension'] ?? '').toLowerCase(),
+          ),
+        );
+
+        if (containsSupportedImage) {
+          imageContextMessage = message;
+          break;
+        }
+      }
+    }
+
+    if (imageContextMessage != null) {
+      final originalMessage = imageContextMessage;
+
+      for (final attachment in originalMessage.attachments) {
+        final extension =
+            (attachment['extension'] ?? '').toLowerCase();
+
+        if (!supportedImageExtensions.contains(extension)) {
+          continue;
+        }
+
+        final path = attachment['path'];
+
+        if (path == null || path.isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'This image is no longer available. Please send it again.',
+              ),
+            ),
+          );
+          return;
+        }
+
+        final imageFile = File(path);
+
+        try {
+          if (!await imageFile.exists()) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'This image file is missing. Please send it again.',
+                ),
+              ),
+            );
+            return;
+          }
+
+          final length = await imageFile.length();
+
+          if (length <= 0 || length > 5 * 1024 * 1024) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'The original image is empty or exceeds the 5 MB limit.',
+                ),
+              ),
+            );
+            return;
+          }
+
+          final name = attachment['name'] ?? 'image.$extension';
+          final bytes = await imageFile.readAsBytes();
+
+          visionAttachments.add(
+            _PickedAttachment(
+              file: PlatformFile(
+                name: name,
+                size: length,
+                path: path,
+              ),
+              previewBytes: bytes,
+            ),
+          );
+        } catch (_) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'TIVA could not read this saved image. Please attach it again.',
+              ),
+            ),
+          );
+          return;
+        }
+      }
+    }
+
     if (editingIndex != null && _pendingAttachments.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -719,23 +896,64 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
-    final attachmentMetadata = _pendingAttachments.map((item) {
-      final name = item.file.name;
-      final extension =
-          item.file.extension ??
-          (name.contains('.') ? name.split('.').last : '');
-      return <String, String>{
-        'name': name,
-        'extension': extension.toLowerCase(),
-      };
-    }).toList();
+    final attachmentMetadata = <Map<String, String>>[];
+
+    if (_pendingAttachments.isNotEmpty) {
+      try {
+        final appDirectory = await getApplicationDocumentsDirectory();
+        final attachmentDirectory = Directory(
+          '${appDirectory.path}/chat_attachments',
+        );
+        await attachmentDirectory.create(recursive: true);
+
+        for (var index = 0; index < _pendingAttachments.length; index++) {
+          final item = _pendingAttachments[index];
+          final name = item.file.name;
+          final extension = (item.file.extension ??
+                  (name.contains('.') ? name.split('.').last : ''))
+              .toLowerCase();
+
+          final bytes =
+              item.previewBytes ?? await item.file.readAsBytes();
+
+          if (bytes.isEmpty || bytes.length > 5 * 1024 * 1024) {
+            throw Exception('Invalid image size: $name');
+          }
+
+          final safeName = name
+              .replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+
+          final storedFile = File(
+            '${attachmentDirectory.path}/'
+            '${DateTime.now().microsecondsSinceEpoch}_${index}_$safeName',
+          );
+
+          await storedFile.writeAsBytes(bytes, flush: true);
+
+          attachmentMetadata.add({
+            'name': name,
+            'extension': extension,
+            'path': storedFile.path,
+          });
+        }
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('TIVA could not save the selected image. Please try again.'),
+            ),
+          );
+        }
+        return;
+      }
+    }
 
     controller.clear();
 
     String? localWarning;
 
     // Editing an existing message must not trigger another memory prompt.
-    if (editingIndex == null) {
+    if (editingIndex == null && text.isNotEmpty) {
       try {
         await _confirmMemory(text);
       } catch (_) {
@@ -748,17 +966,22 @@ class ChatScreenState extends State<ChatScreen> {
     setState(() {
       if (messages.isEmpty && conversationTitle == 'New conversation') {
         final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-        conversationTitle = clean.length > 30
+        conversationTitle = clean.isEmpty
+            ? 'Image conversation'
+            : clean.length > 30
             ? '${clean.substring(0, 30)}…'
             : clean;
       }
 
       if (editingIndex != null) {
-        final originalSentAt = messages[editingIndex].sentAt ?? DateTime.now();
+        final originalMessage = messages[editingIndex];
+        final originalSentAt = originalMessage.sentAt ?? DateTime.now();
         messages[editingIndex] = _ChatMessage(
           'user',
           text,
+          attachments: originalMessage.attachments,
           sentAt: originalSentAt,
+          imagePath: originalMessage.imagePath,
         );
         messages.removeRange(editingIndex + 1, messages.length);
         _editingMessageIndex = null;
@@ -799,6 +1022,9 @@ class ChatScreenState extends State<ChatScreen> {
 
       if (visionAttachments.isNotEmpty) {
         final imageReplies = <String>[];
+        final visionPrompt = text.isEmpty
+            ? 'Describe this image and its important details.'
+            : text;
 
         for (var index = 0; index < visionAttachments.length; index++) {
           final attachment = visionAttachments[index];
@@ -832,8 +1058,8 @@ class ChatScreenState extends State<ChatScreen> {
             imageBytes: imageBytes,
             mimeType: mimeType,
             prompt: visionAttachments.length == 1
-                ? text
-                : '$text\\n\\n'
+                ? visionPrompt
+                : '$visionPrompt\n\n'
                       'This is image ${index + 1} of '
                       '${visionAttachments.length}. Analyse this image '
                       'as part of the complete image collection.',
@@ -843,11 +1069,11 @@ class ChatScreenState extends State<ChatScreen> {
           imageReplies.add(
             visionAttachments.length == 1
                 ? imageReply
-                : 'Image ${index + 1}:\\n$imageReply',
+                : 'Image ${index + 1}:\n$imageReply',
           );
         }
 
-        reply = imageReplies.join('\\n\\n');
+        reply = imageReplies.join('\n\n');
 
         if (!mounted) return;
 
@@ -1735,7 +1961,7 @@ class ChatScreenState extends State<ChatScreen> {
           ),
           const SizedBox(height: 5),
           const Text(
-            'One JPEG, PNG or WebP image up to 5 MB can be analysed. Other file contents are not sent to TIVA yet.',
+            'JPEG, PNG or WebP images up to 5 MB each can be analysed. Other file contents are not sent to TIVA yet.',
             style: TextStyle(color: TivaColors.muted, fontSize: 10),
           ),
         ],
@@ -1854,6 +2080,7 @@ class ChatScreenState extends State<ChatScreen> {
                       attachments: message.attachments,
                       imagePath: message.imagePath,
                       isGeneratingImage: message.isGeneratingImage,
+                      onOpenImage: _openImageViewer,
                       onShare: message.imagePath == null
                           ? null
                           : () async {
@@ -2207,6 +2434,7 @@ class _Bubble extends StatelessWidget {
   final VoidCallback? onSpeak;
   final bool isSpeaking;
   final ValueChanged<String>? onCopyCode;
+  final ValueChanged<String>? onOpenImage;
 
   const _Bubble({
     required this.isUser,
@@ -2221,7 +2449,76 @@ class _Bubble extends StatelessWidget {
     this.onSpeak,
     this.isSpeaking = false,
     this.onCopyCode,
+    this.onOpenImage,
   });
+
+  Widget _buildAttachment(
+    BuildContext context,
+    Map<String, String> attachment,
+  ) {
+    final path = attachment['path'];
+    final extension = (attachment['extension'] ?? '').toLowerCase();
+    const imageExtensions = {'jpg', 'jpeg', 'png', 'webp'};
+
+    if (path != null &&
+        path.isNotEmpty &&
+        imageExtensions.contains(extension) &&
+        File(path).existsSync()) {
+      return GestureDetector(
+        onTap: onOpenImage == null ? null : () => onOpenImage!(path),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(13),
+          child: Container(
+            width: 270,
+            height: 220,
+            color: TivaColors.surface,
+            child: Image.file(
+              File(path),
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => const Center(
+                child: Icon(
+                  Icons.broken_image_outlined,
+                  color: TivaColors.muted,
+                  size: 30,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: .08),
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.insert_drive_file_outlined,
+            size: 14,
+            color: TivaColors.cyan,
+          ),
+          const SizedBox(width: 5),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 170),
+            child: Text(
+              attachment['name'] ?? 'Attachment',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11,
+                color: TivaColors.text,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2251,43 +2548,12 @@ class _Bubble extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: attachments.map((attachment) {
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: .08),
-                          borderRadius: BorderRadius.circular(9),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.insert_drive_file_outlined,
-                              size: 14,
-                              color: TivaColors.cyan,
-                            ),
-                            const SizedBox(width: 5),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 170),
-                              child: Text(
-                                attachment['name'] ?? 'Attachment',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: TivaColors.text,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    }).toList(),
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: attachments
+                        .map((attachment) =>
+                            _buildAttachment(context, attachment))
+                        .toList(),
                   ),
                 ),
               if (isGeneratingImage)
@@ -2334,28 +2600,33 @@ class _Bubble extends StatelessWidget {
               if (imagePath != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: Image.file(
-                      File(imagePath!),
-                      width: 300,
-                      height: 300,
-                      fit: BoxFit.contain,
-                      errorBuilder: (context, error, stackTrace) {
-                        return Container(
-                          width: 260,
-                          height: 100,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: TivaColors.surface,
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: const Text(
-                            'Generated image file unavailable',
-                            style: TextStyle(color: TivaColors.muted),
-                          ),
-                        );
-                      },
+                  child: GestureDetector(
+                    onTap: onOpenImage == null
+                        ? null
+                        : () => onOpenImage!(imagePath!),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: Image.file(
+                        File(imagePath!),
+                        width: 300,
+                        height: 300,
+                        fit: BoxFit.contain,
+                        errorBuilder: (context, error, stackTrace) {
+                          return Container(
+                            width: 260,
+                            height: 100,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: TivaColors.surface,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: const Text(
+                              'Generated image file unavailable',
+                              style: TextStyle(color: TivaColors.muted),
+                            ),
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),

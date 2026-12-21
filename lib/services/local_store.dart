@@ -39,6 +39,8 @@ class LocalStore {
                                       'name': a['name']?.toString() ?? '',
                                       'extension':
                                           a['extension']?.toString() ?? '',
+                                      if (a['path'] is String)
+                                        'path': a['path'].toString(),
                                     },
                                   )
                                   .where((a) => a['name']!.isNotEmpty)
@@ -51,7 +53,9 @@ class LocalStore {
                                   m['role'] == 'assistant') &&
                               (m['content']!.isNotEmpty ||
                                   (m['imagePath'] is String &&
-                                      (m['imagePath'] as String).isNotEmpty)),
+                                      (m['imagePath'] as String).isNotEmpty) ||
+                                  (m['attachments'] is List &&
+                                      (m['attachments'] as List).isNotEmpty)),
                         )
                         .toList();
                 return <String, dynamic>{
