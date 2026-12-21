@@ -2953,25 +2953,15 @@ class _ThinkingIndicatorState extends State<_ThinkingIndicator>
         child: AnimatedBuilder(
           animation: _controller,
           builder: (context, child) {
-            final pulse = _controller.value;
-
             return Transform.scale(
               scale: _scale.value,
               child: Text(
                 '✦',
-                style: TextStyle(
-                  fontSize: 38,
+                style: const TextStyle(
+                  fontSize: 22,
                   height: 1,
-                  fontWeight: FontWeight.w700,
-                  color: TivaColors.mint,
-                  shadows: [
-                    Shadow(
-                      color: TivaColors.mint.withValues(
-                        alpha: 0.30 + (pulse * 0.45),
-                      ),
-                      blurRadius: 8 + (pulse * 13),
-                    ),
-                  ],
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFFFFFFFF),
                 ),
               ),
             );
