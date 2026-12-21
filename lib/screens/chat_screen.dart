@@ -47,7 +47,7 @@ class _PickedAttachment {
     : file = file,
       name = file.name,
       extension = file.extension,
-      size = file.size;
+      size = file.lengthSync() ?? 0;
 
   const _PickedAttachment.restored({
     required this.name,
