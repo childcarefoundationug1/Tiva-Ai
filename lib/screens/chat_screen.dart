@@ -43,13 +43,11 @@ class _PickedAttachment {
   final int size;
   final Uint8List? previewBytes;
 
-  _PickedAttachment({
-    required PlatformFile file,
-    this.previewBytes,
-  }) : file = file,
-       name = file.name,
-       extension = file.extension,
-       size = file.size;
+  _PickedAttachment({required PlatformFile file, this.previewBytes})
+    : file = file,
+      name = file.name,
+      extension = file.extension,
+      size = file.size;
 
   const _PickedAttachment.restored({
     required this.name,
