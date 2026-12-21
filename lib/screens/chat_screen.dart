@@ -2907,7 +2907,7 @@ class _Bubble extends StatelessWidget {
 
 
 class _ThinkingIndicator extends StatefulWidget {
-  const _ThinkingIndicator({super.key});
+  const _ThinkingIndicator();
 
   @override
   State<_ThinkingIndicator> createState() => _ThinkingIndicatorState();
