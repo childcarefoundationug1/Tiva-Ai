@@ -120,13 +120,24 @@ class AiService {
               'mode': mode,
             }),
           )
-          .timeout(const Duration(seconds: 100));
+          .timeout(const Duration(seconds: 180));
     } on SocketException {
-      throw AiServiceException('', isOffline: true);
+      throw AiServiceException(
+        'Your internet connection was interrupted. Check your connection and try again.',
+        isOffline: true,
+        showOriginalMessage: true,
+      );
     } on http.ClientException {
-      throw AiServiceException('', isOffline: true);
+      throw AiServiceException(
+        'Your internet connection was interrupted. Check your connection and try again.',
+        isOffline: true,
+        showOriginalMessage: true,
+      );
     } on TimeoutException {
-      throw AiServiceException('');
+      throw AiServiceException(
+        'TIVA is taking longer than expected because the connection is slow. Please try again.',
+        showOriginalMessage: true,
+      );
     }
 
     if (response.statusCode != 200) {
@@ -179,13 +190,24 @@ class AiService {
               'mode': mode,
             }),
           )
-          .timeout(const Duration(seconds: 100));
+          .timeout(const Duration(seconds: 180));
     } on SocketException {
-      throw AiServiceException('', isOffline: true);
+      throw AiServiceException(
+        'Your internet connection was interrupted. Check your connection and try again.',
+        isOffline: true,
+        showOriginalMessage: true,
+      );
     } on http.ClientException {
-      throw AiServiceException('', isOffline: true);
+      throw AiServiceException(
+        'Your internet connection was interrupted. Check your connection and try again.',
+        isOffline: true,
+        showOriginalMessage: true,
+      );
     } on TimeoutException {
-      throw AiServiceException('');
+      throw AiServiceException(
+        'TIVA is taking longer than expected because the connection is slow. Please try again.',
+        showOriginalMessage: true,
+      );
     }
 
     if (response.statusCode != 200) {
@@ -231,27 +253,49 @@ class AiService {
     try {
       response = await _client
           .send(request)
-          .timeout(const Duration(seconds: 100));
+          .timeout(const Duration(seconds: 180));
     } on SocketException {
-      throw AiServiceException('', isOffline: true);
+      throw AiServiceException(
+        'Your internet connection was interrupted. Check your connection and try again.',
+        isOffline: true,
+        showOriginalMessage: true,
+      );
     } on http.ClientException {
-      throw AiServiceException('', isOffline: true);
+      throw AiServiceException(
+        'Your internet connection was interrupted. Check your connection and try again.',
+        isOffline: true,
+        showOriginalMessage: true,
+      );
     } on TimeoutException {
-      throw AiServiceException('');
+      throw AiServiceException(
+        'TIVA is taking longer than expected because the connection is slow. Please try again.',
+        showOriginalMessage: true,
+      );
     }
 
     if (response.statusCode != 200) {
       late final String body;
       try {
         body = await response.stream.bytesToString().timeout(
-          const Duration(seconds: 100),
+          const Duration(seconds: 180),
         );
       } on SocketException {
-        throw AiServiceException('', isOffline: true);
+        throw AiServiceException(
+          'Your internet connection was interrupted. Check your connection and try again.',
+          isOffline: true,
+          showOriginalMessage: true,
+        );
       } on http.ClientException {
-        throw AiServiceException('', isOffline: true);
+        throw AiServiceException(
+          'Your internet connection was interrupted. Check your connection and try again.',
+          isOffline: true,
+          showOriginalMessage: true,
+        );
       } on TimeoutException {
-        throw AiServiceException('');
+        throw AiServiceException(
+          'TIVA is taking longer than expected because the connection is slow. Please try again.',
+          showOriginalMessage: true,
+        );
       }
       final message = _readErrorMessage(
         body,
@@ -268,7 +312,7 @@ class AiService {
           in response.stream
               .transform(utf8.decoder)
               .transform(const LineSplitter())
-              .timeout(const Duration(seconds: 100))) {
+              .timeout(const Duration(seconds: 120))) {
         if (!line.startsWith('data:')) continue;
 
         final payload = line.substring(5).trim();
@@ -292,16 +336,28 @@ class AiService {
         }
       }
     } on SocketException {
-      throw AiServiceException('', isOffline: true);
+      throw AiServiceException(
+        'Your internet connection was interrupted. Check your connection and try again.',
+        isOffline: true,
+        showOriginalMessage: true,
+      );
     } on http.ClientException {
-      throw AiServiceException('', isOffline: true);
+      throw AiServiceException(
+        'Your internet connection was interrupted. Check your connection and try again.',
+        isOffline: true,
+        showOriginalMessage: true,
+      );
     } on TimeoutException {
-      throw AiServiceException('');
+      throw AiServiceException(
+        'TIVA is taking longer than expected because the connection is slow. Please try again.',
+        showOriginalMessage: true,
+      );
     }
 
     if (!completed) {
       throw AiServiceException(
         'The connection ended before TIVA completed its response. Please try again.',
+        showOriginalMessage: true,
       );
     }
   }
@@ -330,12 +386,20 @@ class AiService {
           )
           .timeout(const Duration(seconds: 180));
     } on SocketException {
-      throw AiServiceException('', isOffline: true);
+      throw AiServiceException(
+        'Your internet connection was interrupted. Check your connection and try again.',
+        isOffline: true,
+        showOriginalMessage: true,
+      );
     } on http.ClientException {
-      throw AiServiceException('', isOffline: true);
+      throw AiServiceException(
+        'Your internet connection was interrupted. Check your connection and try again.',
+        isOffline: true,
+        showOriginalMessage: true,
+      );
     } on TimeoutException {
       throw AiServiceException(
-        'Image generation took too long. Please try again.',
+        'Image generation is taking longer than expected because the connection is slow. Please try again.',
         showOriginalMessage: true,
       );
     }

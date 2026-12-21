@@ -1085,23 +1085,27 @@ class _VoiceScreenState extends State<VoiceScreen>
                       const SizedBox(height: 34),
                       AnimatedSwitcher(
                         duration: const Duration(milliseconds: 250),
-                        child: Text(
-                          _microphoneMuted
-                              ? 'Microphone is off'
-                              : isListening
-                              ? 'Listening'
-                              : isThinking
-                              ? 'Thinking'
-                              : isSpeaking
-                              ? 'TIVA is speaking'
-                              : 'Ready to talk',
-                          key: ValueKey('$_microphoneMuted-${state.name}'),
-                          style: const TextStyle(
-                            color: TivaColors.text,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+                        child: isThinking && !_microphoneMuted
+                            ? const SizedBox.shrink(
+                                key: ValueKey('voice-processing-hidden'),
+                              )
+                            : Text(
+                                _microphoneMuted
+                                    ? 'Microphone is off'
+                                    : isListening
+                                    ? 'Listening'
+                                    : isSpeaking
+                                    ? 'TIVA is speaking'
+                                    : 'Ready to talk',
+                                key: ValueKey(
+                                  '$_microphoneMuted-${state.name}',
+                                ),
+                                style: const TextStyle(
+                                  color: TivaColors.text,
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
                       ),
                       const SizedBox(height: 12),
 
@@ -1277,8 +1281,6 @@ class _VoiceScreenState extends State<VoiceScreen>
                       child: Icon(
                         state == VoiceState.speaking
                             ? Icons.graphic_eq_rounded
-                            : state == VoiceState.thinking
-                            ? Icons.auto_awesome_rounded
                             : Icons.waves_rounded,
                         color: Colors.black.withOpacity(0.75),
                         size: size * 0.19,
@@ -1299,9 +1301,13 @@ class _VoiceScreenState extends State<VoiceScreen>
     required bool isSpeaking,
     required bool isThinking,
   }) {
+    if (isThinking) {
+      return const SizedBox.shrink();
+    }
+
     final caption = isListening
         ? transcript.trim()
-        : isSpeaking || isThinking
+        : isSpeaking
         ? reply.trim()
         : '';
 
@@ -1309,8 +1315,6 @@ class _VoiceScreenState extends State<VoiceScreen>
       return Text(
         isListening
             ? 'Speak naturally. I’m listening.'
-            : isThinking
-            ? 'Preparing a response…'
             : isSpeaking
             ? ' '
             : 'Start speaking whenever you’re ready.',

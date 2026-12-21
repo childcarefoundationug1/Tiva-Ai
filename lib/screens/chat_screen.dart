@@ -114,6 +114,8 @@ class ChatScreenState extends State<ChatScreen> {
   String conversationTitle = 'New conversation';
   int? _editingMessageIndex;
   int? _selectedMessageIndex;
+  int? _retryMessageIndex;
+  int? _retryAssistantIndex;
   int? _speakingMessageIndex;
   int _responseSpeechGeneration = 0;
 
@@ -190,6 +192,8 @@ class ChatScreenState extends State<ChatScreen> {
   void _applyConversation(Map<String, dynamic> item) {
     _editingMessageIndex = null;
     _selectedMessageIndex = null;
+    _retryMessageIndex = null;
+    _retryAssistantIndex = null;
     controller.clear();
     conversationId = item['id'] as String;
     conversationTitle = item['title'] as String? ?? 'New conversation';
@@ -706,8 +710,21 @@ class ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Future<void> send() async {
+  Future<void> send({int? retryMessageIndex}) async {
     if (sending) return;
+
+    final retrying = retryMessageIndex != null;
+
+    if (retrying &&
+        (retryMessageIndex < 0 ||
+            retryMessageIndex >= messages.length ||
+            messages[retryMessageIndex].role != 'user' ||
+            _retryMessageIndex != retryMessageIndex)) {
+      return;
+    }
+
+    final retryAssistantIndex =
+        retrying ? _retryAssistantIndex : null;
 
     await _stopResponseSpeech();
     if (!mounted) return;
@@ -733,13 +750,19 @@ class ChatScreenState extends State<ChatScreen> {
       }
     }
 
-    final text = controller.text.trim();
+    final text = retrying
+        ? messages[retryMessageIndex].content
+        : controller.text.trim();
 
-    if (text.isEmpty && _pendingAttachments.isEmpty) return;
+    if (!retrying &&
+        text.isEmpty &&
+        _pendingAttachments.isEmpty) {
+      return;
+    }
 
     final visionAttachments = <_PickedAttachment>[];
 
-    if (_pendingAttachments.isNotEmpty) {
+    if (!retrying && _pendingAttachments.isNotEmpty) {
       const imageExtensions = {'jpg', 'jpeg', 'png', 'webp'};
 
       for (final attachment in _pendingAttachments) {
@@ -805,6 +828,35 @@ class ChatScreenState extends State<ChatScreen> {
       } else {
         // Editing a text-only follow-up must retain its earlier image context.
         for (var index = editingIndex - 1; index >= 0; index--) {
+          final candidate = messages[index];
+
+          if (candidate.role != 'user') continue;
+
+          final containsSupportedImage = candidate.attachments.any(
+            (attachment) => supportedImageExtensions.contains(
+              (attachment['extension'] ?? '').toLowerCase(),
+            ),
+          );
+
+          if (containsSupportedImage) {
+            imageContextMessage = candidate;
+            break;
+          }
+        }
+      }
+    } else if (retrying) {
+      final failedMessage = messages[retryMessageIndex];
+
+      final failedMessageHasImage = failedMessage.attachments.any(
+        (attachment) => supportedImageExtensions.contains(
+          (attachment['extension'] ?? '').toLowerCase(),
+        ),
+      );
+
+      if (failedMessageHasImage) {
+        imageContextMessage = failedMessage;
+      } else {
+        for (var index = retryMessageIndex - 1; index >= 0; index--) {
           final candidate = messages[index];
 
           if (candidate.role != 'user') continue;
@@ -922,7 +974,8 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
-    if (editingIndex == null &&
+    if (!retrying &&
+        editingIndex == null &&
         _pendingAttachments.isEmpty &&
         _isImageGenerationPrompt(text)) {
       await _generateImageFromPrompt(text);
@@ -931,7 +984,7 @@ class ChatScreenState extends State<ChatScreen> {
 
     final attachmentMetadata = <Map<String, String>>[];
 
-    if (_pendingAttachments.isNotEmpty) {
+    if (!retrying && _pendingAttachments.isNotEmpty) {
       try {
         final appDirectory = await getApplicationDocumentsDirectory();
         final attachmentDirectory = Directory(
@@ -982,12 +1035,13 @@ class ChatScreenState extends State<ChatScreen> {
       }
     }
 
-    controller.clear();
+    if (!retrying) controller.clear();
 
     String? localWarning;
+    int? requestMessageIndex;
 
     // Editing an existing message must not trigger another memory prompt.
-    if (editingIndex == null && text.isNotEmpty) {
+    if (!retrying && editingIndex == null && text.isNotEmpty) {
       try {
         await _confirmMemory(text);
       } catch (_) {
@@ -1007,7 +1061,10 @@ class ChatScreenState extends State<ChatScreen> {
             : clean;
       }
 
-      if (editingIndex != null) {
+      if (retrying) {
+        requestMessageIndex = retryMessageIndex;
+      } else if (editingIndex != null) {
+        requestMessageIndex = editingIndex;
         final originalMessage = messages[editingIndex];
         final originalSentAt = originalMessage.sentAt ?? DateTime.now();
         messages[editingIndex] = _ChatMessage(
@@ -1020,6 +1077,7 @@ class ChatScreenState extends State<ChatScreen> {
         messages.removeRange(editingIndex + 1, messages.length);
         _editingMessageIndex = null;
       } else {
+        requestMessageIndex = messages.length;
         messages.add(
           _ChatMessage(
             'user',
@@ -1032,11 +1090,17 @@ class ChatScreenState extends State<ChatScreen> {
 
       sending = true;
       error = localWarning;
+
+      if (!retrying) {
+        _retryMessageIndex = null;
+        _retryAssistantIndex = null;
+      }
     });
 
     _scrollToBottom();
 
-    var responseStarted = false;
+    int? responseMessageIndex =
+        retrying ? retryAssistantIndex : null;
 
     try {
       // Saving locally is attempted, but must not prevent the AI request.
@@ -1046,7 +1110,11 @@ class ChatScreenState extends State<ChatScreen> {
         localWarning = 'Your message was sent, but its conversation could not be saved locally.';
       }
 
-      final payload = messages
+      final requestMessages = retrying
+          ? messages.take(retryMessageIndex + 1)
+          : messages;
+
+      final payload = requestMessages
           .map((m) => {'role': m.role, 'content': m.content})
           .toList();
 
@@ -1112,8 +1180,24 @@ class ChatScreenState extends State<ChatScreen> {
         if (!mounted) return;
 
         setState(() {
-          messages.add(_ChatMessage('assistant', reply));
-          responseStarted = true;
+          final existingIndex = responseMessageIndex;
+
+          if (existingIndex != null &&
+              existingIndex >= 0 &&
+              existingIndex < messages.length &&
+              messages[existingIndex].role == 'assistant') {
+            messages[existingIndex] = _ChatMessage('assistant', reply);
+          } else if (retrying) {
+            final insertAt = (retryMessageIndex + 1)
+                .clamp(0, messages.length)
+                .toInt();
+            responseMessageIndex = insertAt;
+            messages.insert(insertAt, _ChatMessage('assistant', reply));
+          } else {
+            responseMessageIndex = messages.length;
+            messages.add(_ChatMessage('assistant', reply));
+          }
+
         });
 
         _scrollToBottom();
@@ -1130,12 +1214,24 @@ class ChatScreenState extends State<ChatScreen> {
           if (!mounted) return;
 
           setState(() {
-            if (!responseStarted) {
-              messages.add(_ChatMessage('assistant', reply));
-              responseStarted = true;
+            final existingIndex = responseMessageIndex;
+
+            if (existingIndex != null &&
+                existingIndex >= 0 &&
+                existingIndex < messages.length &&
+                messages[existingIndex].role == 'assistant') {
+              messages[existingIndex] = _ChatMessage('assistant', reply);
+            } else if (retrying) {
+              final insertAt = (retryMessageIndex + 1)
+                  .clamp(0, messages.length)
+                  .toInt();
+              responseMessageIndex = insertAt;
+              messages.insert(insertAt, _ChatMessage('assistant', reply));
             } else {
-              messages[messages.length - 1] = _ChatMessage('assistant', reply);
+              responseMessageIndex = messages.length;
+              messages.add(_ChatMessage('assistant', reply));
             }
+
           });
 
           _scrollToBottom();
@@ -1152,7 +1248,13 @@ class ChatScreenState extends State<ChatScreen> {
 
       setState(() {
         sending = false;
-        _pendingAttachments.clear();
+
+        if (!retrying) {
+          _pendingAttachments.clear();
+        }
+
+        _retryMessageIndex = null;
+        _retryAssistantIndex = null;
         error = localWarning;
       });
 
@@ -1198,8 +1300,17 @@ class ChatScreenState extends State<ChatScreen> {
 
       final serviceError = e is AiServiceException ? e : null;
 
+      final partialResponsePreserved =
+          responseMessageIndex != null &&
+          responseMessageIndex >= 0 &&
+          responseMessageIndex < messages.length &&
+          messages[responseMessageIndex].role == 'assistant' &&
+          messages[responseMessageIndex].content.trim().isNotEmpty;
+
       setState(() {
         sending = false;
+        _retryMessageIndex = requestMessageIndex;
+        _retryAssistantIndex = responseMessageIndex;
 
         if (serviceError != null && !serviceError.showOriginalMessage) {
           error = null;
@@ -1208,11 +1319,7 @@ class ChatScreenState extends State<ChatScreen> {
               serviceError?.message ??
               'Could not complete the request. Check the connection and try again.';
 
-          error =
-              responseStarted &&
-                  messages.isNotEmpty &&
-                  messages.last.role == 'assistant' &&
-                  messages.last.content.isNotEmpty
+          error = partialResponsePreserved
               ? 'TIVA\'s response was interrupted. The partial response is shown above. $message'
               : message;
         }
@@ -1308,6 +1415,8 @@ class ChatScreenState extends State<ChatScreen> {
       conversationTitle = 'New conversation';
       _editingMessageIndex = null;
       _selectedMessageIndex = null;
+      _retryMessageIndex = null;
+      _retryAssistantIndex = null;
       controller.clear();
       messages.clear();
       _pendingAttachments.clear();
@@ -1648,6 +1757,15 @@ class ChatScreenState extends State<ChatScreen> {
                   ],
                 ),
               ),
+              if (_retryMessageIndex == index)
+                ListTile(
+                  leading: const Icon(Icons.refresh_rounded),
+                  title: const Text('Retry'),
+                  enabled: !sending,
+                  onTap: sending
+                      ? null
+                      : () => Navigator.pop(sheetContext, 'retry'),
+                ),
               ListTile(
                 leading: const Icon(Icons.edit_outlined),
                 title: const Text('Edit'),
@@ -1680,6 +1798,9 @@ class ChatScreenState extends State<ChatScreen> {
     if (!mounted || action == null) return;
 
     switch (action) {
+      case 'retry':
+        await send(retryMessageIndex: index);
+        break;
       case 'edit':
         await _beginEditMessage(index);
         break;
@@ -2099,10 +2220,7 @@ class ChatScreenState extends State<ChatScreen> {
                           : 0),
                   itemBuilder: (context, index) {
                     if (index == messages.length) {
-                      return const _Bubble(
-                        isUser: false,
-                        text: 'TIVA is thinking…',
-                      );
+                      return const _ThinkingIndicator();
                     }
 
                     final message = messages[index];
@@ -2159,6 +2277,47 @@ class ChatScreenState extends State<ChatScreen> {
                   },
                 ),
         ),
+
+        if (_retryMessageIndex != null)
+          Container(
+            margin: const EdgeInsets.fromLTRB(14, 5, 14, 7),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: TivaColors.cyan.withValues(alpha: .08),
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(
+                color: TivaColors.cyan.withValues(alpha: .25),
+              ),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.wifi_off_rounded,
+                  color: TivaColors.cyan,
+                  size: 19,
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    error ??
+                        'TIVA could not complete this response. You can retry.',
+                    style: const TextStyle(
+                      color: TivaColors.text,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                TextButton.icon(
+                  onPressed: sending
+                      ? null
+                      : () => send(retryMessageIndex: _retryMessageIndex!),
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('Retry'),
+                ),
+              ],
+            ),
+          ),
 
         if (_editingMessageIndex != null)
           Container(
@@ -2739,6 +2898,83 @@ class _Bubble extends StatelessWidget {
               ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+
+class _ThinkingIndicator extends StatefulWidget {
+  const _ThinkingIndicator({super.key});
+
+  @override
+  State<_ThinkingIndicator> createState() => _ThinkingIndicatorState();
+}
+
+class _ThinkingIndicatorState extends State<_ThinkingIndicator>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _scale;
+
+  @override
+  void initState() {
+    super.initState();
+
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    )..repeat(reverse: true);
+
+    _scale = Tween<double>(
+      begin: 0.82,
+      end: 1.12,
+    ).animate(
+      CurvedAnimation(
+        parent: _controller,
+        curve: Curves.easeInOut,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(17, 8, 17, 12),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, child) {
+            final pulse = _controller.value;
+
+            return Transform.scale(
+              scale: _scale.value,
+              child: Text(
+                '✦',
+                style: TextStyle(
+                  fontSize: 38,
+                  height: 1,
+                  fontWeight: FontWeight.w700,
+                  color: TivaColors.mint,
+                  shadows: [
+                    Shadow(
+                      color: TivaColors.mint.withValues(
+                        alpha: 0.30 + (pulse * 0.45),
+                      ),
+                      blurRadius: 8 + (pulse * 13),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         ),
       ),
     );
