@@ -37,10 +37,46 @@ class _ChatMessage {
 }
 
 class _PickedAttachment {
-  final PlatformFile file;
+  final PlatformFile? file;
+  final String name;
+  final String? extension;
+  final int size;
   final Uint8List? previewBytes;
 
-  const _PickedAttachment({required this.file, this.previewBytes});
+  _PickedAttachment({
+    required PlatformFile file,
+    this.previewBytes,
+  }) : file = file,
+       name = file.name,
+       extension = file.extension,
+       size = file.size;
+
+  const _PickedAttachment.restored({
+    required this.name,
+    required this.size,
+    required this.extension,
+    required this.previewBytes,
+  }) : file = null;
+
+  Future<int> getLength() async {
+    final source = file;
+    if (source == null) return size;
+
+    final knownLength = source.lengthSync();
+    return knownLength ?? await source.length() ?? size;
+  }
+
+  Future<Uint8List> readBytes() async {
+    final preview = previewBytes;
+    if (preview != null) return preview;
+
+    final source = file;
+    if (source == null) {
+      throw StateError('Attachment has no readable source.');
+    }
+
+    return source.readAsBytes();
+  }
 }
 
 class ChatScreen extends StatefulWidget {
@@ -710,9 +746,9 @@ class ChatScreenState extends State<ChatScreen> {
 
       for (final attachment in _pendingAttachments) {
         final extension =
-            (attachment.file.extension ??
-                    (attachment.file.name.contains('.')
-                        ? attachment.file.name.split('.').last
+            (attachment.extension ??
+                    (attachment.name.contains('.')
+                        ? attachment.name.split('.').last
                         : ''))
                 .toLowerCase();
 
@@ -727,14 +763,13 @@ class ChatScreenState extends State<ChatScreen> {
           return;
         }
 
-        final knownLength = attachment.file.lengthSync();
-        final length = knownLength ?? await attachment.file.length() ?? 0;
+        final length = await attachment.getLength();
 
         if (length <= 0 || length > 5 * 1024 * 1024) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                '${attachment.file.name} is empty or exceeds the 5 MB '
+                '${attachment.name} is empty or exceeds the 5 MB '
                 'per-image limit.',
               ),
             ),
@@ -860,8 +895,10 @@ class ChatScreenState extends State<ChatScreen> {
           final bytes = await imageFile.readAsBytes();
 
           visionAttachments.add(
-            _PickedAttachment(
-              file: PlatformFile(name: name, size: length, path: path),
+            _PickedAttachment.restored(
+              name: name,
+              size: length,
+              extension: extension,
               previewBytes: bytes,
             ),
           );
@@ -906,13 +943,13 @@ class ChatScreenState extends State<ChatScreen> {
 
         for (var index = 0; index < _pendingAttachments.length; index++) {
           final item = _pendingAttachments[index];
-          final name = item.file.name;
+          final name = item.name;
           final extension =
-              (item.file.extension ??
+              (item.extension ??
                       (name.contains('.') ? name.split('.').last : ''))
                   .toLowerCase();
 
-          final bytes = item.previewBytes ?? await item.file.readAsBytes();
+          final bytes = item.previewBytes ?? await item.readBytes();
 
           if (bytes.isEmpty || bytes.length > 5 * 1024 * 1024) {
             throw Exception('Invalid image size: $name');
@@ -1028,9 +1065,9 @@ class ChatScreenState extends State<ChatScreen> {
         for (var index = 0; index < visionAttachments.length; index++) {
           final attachment = visionAttachments[index];
           final extension =
-              (attachment.file.extension ??
-                      (attachment.file.name.contains('.')
-                          ? attachment.file.name.split('.').last
+              (attachment.extension ??
+                      (attachment.name.contains('.')
+                          ? attachment.name.split('.').last
                           : ''))
                   .toLowerCase();
 
@@ -1044,11 +1081,11 @@ class ChatScreenState extends State<ChatScreen> {
           final mimeType = imageMimeTypes[extension]!;
 
           final imageBytes =
-              attachment.previewBytes ?? await attachment.file.readAsBytes();
+              attachment.previewBytes ?? await attachment.readBytes();
 
           if (imageBytes.isEmpty || imageBytes.length > 5 * 1024 * 1024) {
             throw AiServiceException(
-              '${attachment.file.name} exceeds the 5 MB per-image limit.',
+              '${attachment.name} exceeds the 5 MB per-image limit.',
               showOriginalMessage: true,
             );
           }
@@ -1895,7 +1932,7 @@ class ChatScreenState extends State<ChatScreen> {
               separatorBuilder: (_, __) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
                 final item = _pendingAttachments[index];
-                final name = item.file.name;
+                final name = item.name;
                 final isImage = item.previewBytes != null;
 
                 return Container(
