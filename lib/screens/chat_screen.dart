@@ -163,40 +163,43 @@ class ChatScreenState extends State<ChatScreen> {
     messages
       ..clear()
       ..addAll(
-        (item['messages'] as List? ?? const []).whereType<Map>().map((m) {
-          final savedAttachments = (m['attachments'] as List? ?? const [])
-              .whereType<Map>()
-              .map(
-                (a) => <String, String>{
-                  'name': a['name']?.toString() ?? '',
-                  'extension': a['extension']?.toString() ?? '',
-                  if (a['path'] is String)
-                    'path': a['path'].toString(),
-                },
-              )
-              .where((a) => a['name']!.isNotEmpty)
-              .toList();
+        (item['messages'] as List? ?? const [])
+            .whereType<Map>()
+            .map((m) {
+              final savedAttachments = (m['attachments'] as List? ?? const [])
+                  .whereType<Map>()
+                  .map(
+                    (a) => <String, String>{
+                      'name': a['name']?.toString() ?? '',
+                      'extension': a['extension']?.toString() ?? '',
+                      if (a['path'] is String) 'path': a['path'].toString(),
+                    },
+                  )
+                  .where((a) => a['name']!.isNotEmpty)
+                  .toList();
 
-          final savedContent = m['content']?.toString() ?? '';
-          final wasGeneratingImage =
-              savedContent == 'Creating your image…' && m['imagePath'] == null;
+              final savedContent = m['content']?.toString() ?? '';
+              final wasGeneratingImage =
+                  savedContent == 'Creating your image…' &&
+                  m['imagePath'] == null;
 
-          return _ChatMessage(
-            m['role']?.toString() ?? '',
-            wasGeneratingImage
-                ? 'Image generation was interrupted. Please try again.'
-                : savedContent,
-            attachments: savedAttachments,
-            sentAt: DateTime.tryParse(m['sentAt']?.toString() ?? ''),
-            imagePath: m['imagePath']?.toString(),
-            isGeneratingImage: false,
-          );
-        }).where(
-          (message) =>
-              message.content.isNotEmpty ||
-              message.imagePath != null ||
-              message.attachments.isNotEmpty,
-        ),
+              return _ChatMessage(
+                m['role']?.toString() ?? '',
+                wasGeneratingImage
+                    ? 'Image generation was interrupted. Please try again.'
+                    : savedContent,
+                attachments: savedAttachments,
+                sentAt: DateTime.tryParse(m['sentAt']?.toString() ?? ''),
+                imagePath: m['imagePath']?.toString(),
+                isGeneratingImage: false,
+              );
+            })
+            .where(
+              (message) =>
+                  message.content.isNotEmpty ||
+                  message.imagePath != null ||
+                  message.attachments.isNotEmpty,
+            ),
       );
   }
 
@@ -807,8 +810,7 @@ class ChatScreenState extends State<ChatScreen> {
       final originalMessage = imageContextMessage;
 
       for (final attachment in originalMessage.attachments) {
-        final extension =
-            (attachment['extension'] ?? '').toLowerCase();
+        final extension = (attachment['extension'] ?? '').toLowerCase();
 
         if (!supportedImageExtensions.contains(extension)) {
           continue;
@@ -859,11 +861,7 @@ class ChatScreenState extends State<ChatScreen> {
 
           visionAttachments.add(
             _PickedAttachment(
-              file: PlatformFile(
-                name: name,
-                size: length,
-                path: path,
-              ),
+              file: PlatformFile(name: name, size: length, path: path),
               previewBytes: bytes,
             ),
           );
@@ -909,19 +907,18 @@ class ChatScreenState extends State<ChatScreen> {
         for (var index = 0; index < _pendingAttachments.length; index++) {
           final item = _pendingAttachments[index];
           final name = item.file.name;
-          final extension = (item.file.extension ??
-                  (name.contains('.') ? name.split('.').last : ''))
-              .toLowerCase();
+          final extension =
+              (item.file.extension ??
+                      (name.contains('.') ? name.split('.').last : ''))
+                  .toLowerCase();
 
-          final bytes =
-              item.previewBytes ?? await item.file.readAsBytes();
+          final bytes = item.previewBytes ?? await item.file.readAsBytes();
 
           if (bytes.isEmpty || bytes.length > 5 * 1024 * 1024) {
             throw Exception('Invalid image size: $name');
           }
 
-          final safeName = name
-              .replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+          final safeName = name.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
 
           final storedFile = File(
             '${attachmentDirectory.path}/'
@@ -940,7 +937,9 @@ class ChatScreenState extends State<ChatScreen> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('TIVA could not save the selected image. Please try again.'),
+              content: Text(
+                'TIVA could not save the selected image. Please try again.',
+              ),
             ),
           );
         }
@@ -2509,10 +2508,7 @@ class _Bubble extends StatelessWidget {
               attachment['name'] ?? 'Attachment',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 11,
-                color: TivaColors.text,
-              ),
+              style: const TextStyle(fontSize: 11, color: TivaColors.text),
             ),
           ),
         ],
@@ -2551,8 +2547,9 @@ class _Bubble extends StatelessWidget {
                     spacing: 8,
                     runSpacing: 8,
                     children: attachments
-                        .map((attachment) =>
-                            _buildAttachment(context, attachment))
+                        .map(
+                          (attachment) => _buildAttachment(context, attachment),
+                        )
                         .toList(),
                   ),
                 ),
