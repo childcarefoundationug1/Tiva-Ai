@@ -6,7 +6,9 @@ import 'screens/shell_screen.dart';
 import 'theme/tiva_theme.dart';
 
 class TivaApp extends StatelessWidget {
-  const TivaApp({super.key});
+  const TivaApp({super.key, this.authStateChanges});
+
+  final Stream<User?>? authStateChanges;
 
   @override
   Widget build(BuildContext context) {
@@ -15,7 +17,7 @@ class TivaApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: TivaTheme.dark(),
       home: StreamBuilder<User?>(
-        stream: FirebaseAuth.instance.authStateChanges(),
+        stream: authStateChanges ?? FirebaseAuth.instance.authStateChanges(),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Scaffold(
