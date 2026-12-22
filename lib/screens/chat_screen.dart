@@ -48,7 +48,7 @@ class _PickedAttachment {
   final Uint8List? previewBytes;
   final String? sourcePath;
 
-  _PickedAttachment({required PlatformFile file, this.previewBytes})
+  _PickedAttachment({required PlatformFile file})
     : file = file,
       sourcePath = file.path,
       name = file.name,
