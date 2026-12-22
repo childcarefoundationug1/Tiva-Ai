@@ -5,6 +5,10 @@
   "compatibility_date": "2026-12-06",
   "compatibility_flags": [],
   "keep_vars": true,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
 
   "ai": {
     "binding": "AI"
