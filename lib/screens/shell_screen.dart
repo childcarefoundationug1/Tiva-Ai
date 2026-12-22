@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../theme/tiva_theme.dart';
 import '../widgets/glass_panel.dart';
-import 'home_screen.dart';
 import 'chat_screen.dart';
 import 'memory_screen.dart';
 import 'more_screen.dart';
@@ -17,10 +16,9 @@ class ShellScreen extends StatefulWidget {
 }
 
 class _ShellScreenState extends State<ShellScreen> {
-  int index = 0;
+  int index = 1;
 
   final chatKey = GlobalKey<ChatScreenState>();
-  final homeController = TextEditingController();
 
   int get selectedDestination {
     if (index == 2) return 1;
@@ -32,17 +30,6 @@ class _ShellScreenState extends State<ShellScreen> {
     setState(() => index = page);
   }
 
-  void sendHomePrompt(String text) {
-    if (text.trim().isEmpty) return;
-
-    homeController.clear();
-    openPage(1);
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      chatKey.currentState?.submitPrompt(text);
-    });
-  }
-
   void startNewChat() {
     openPage(1);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -50,24 +37,10 @@ class _ShellScreenState extends State<ShellScreen> {
     });
   }
 
-  void openHomeVoiceInput() {
-    openPage(1);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      chatKey.currentState?.toggleListening();
-    });
-  }
-
   void openLiveVoice() {
     openPage(1);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       chatKey.currentState?.openLiveVoice();
-    });
-  }
-
-  void openHomeAttachments() {
-    openPage(1);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      chatKey.currentState?.pickAttachments();
     });
   }
 
@@ -91,14 +64,6 @@ class _ShellScreenState extends State<ShellScreen> {
                 ),
               ),
               const SizedBox(height: 14),
-              _MenuEntry(
-                icon: Icons.home_outlined,
-                label: 'Home',
-                onTap: () {
-                  Navigator.pop(context);
-                  openPage(0);
-                },
-              ),
               _MenuEntry(
                 icon: Icons.chat_outlined,
                 label: 'Chat',
@@ -156,20 +121,13 @@ class _ShellScreenState extends State<ShellScreen> {
 
   @override
   void dispose() {
-    homeController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final pages = <Widget>[
-      HomeScreen(
-        controller: homeController,
-        onSendPrompt: sendHomePrompt,
-        onAddAction: openHomeAttachments,
-        onVoiceInput: openHomeVoiceInput,
-        onVoiceMode: openLiveVoice,
-      ),
+      const SizedBox.shrink(),
       ChatScreen(key: chatKey),
       const SizedBox.shrink(),
       const SizedBox.shrink(),
