@@ -7,10 +7,7 @@ import 'package:tiva_ai/services/attachment_analysis_service.dart';
 void main() {
   group('AttachmentAnalysisService', () {
     test('recognizes supported text extensions', () {
-      expect(
-        AttachmentAnalysisService.isSupportedTextExtension('txt'),
-        isTrue,
-      );
+      expect(AttachmentAnalysisService.isSupportedTextExtension('txt'), isTrue);
       expect(
         AttachmentAnalysisService.isSupportedTextExtension('.PDF'),
         isFalse,
@@ -57,9 +54,7 @@ void main() {
     test('normalizes line endings', () async {
       final result = await AttachmentAnalysisService.extractText(
         name: 'notes.txt',
-        bytes: Uint8List.fromList(
-          utf8.encode('First\r\nSecond\rThird'),
-        ),
+        bytes: Uint8List.fromList(utf8.encode('First\r\nSecond\rThird')),
       );
 
       expect(result.content, 'First\nSecond\nThird');
@@ -96,9 +91,7 @@ void main() {
     });
 
     test('rejects files above the input-size limit', () async {
-      final bytes = Uint8List(
-        AttachmentAnalysisService.maxInputBytes + 1,
-      );
+      final bytes = Uint8List(AttachmentAnalysisService.maxInputBytes + 1);
 
       expect(
         () => AttachmentAnalysisService.extractText(
@@ -110,8 +103,8 @@ void main() {
     });
 
     test('truncates extracted text at the configured limit', () async {
-      final source = 'A' *
-          (AttachmentAnalysisService.maxExtractedCharacters + 1);
+      final source =
+          'A' * (AttachmentAnalysisService.maxExtractedCharacters + 1);
 
       final result = await AttachmentAnalysisService.extractText(
         name: 'long.txt',

@@ -9,7 +9,14 @@ void main() {
   group('ImageAttachmentExtractor', () {
     test('recognizes supported image extensions', () {
       for (final extension in [
-        'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'tif', 'tiff',
+        'jpg',
+        'jpeg',
+        'png',
+        'webp',
+        'gif',
+        'bmp',
+        'tif',
+        'tiff',
       ]) {
         expect(
           ImageAttachmentExtractor.isSupportedExtension(extension),
@@ -20,18 +27,14 @@ void main() {
     });
 
     test('rejects unsupported extensions', () {
-      expect(
-        ImageAttachmentExtractor.isSupportedExtension('pdf'),
-        isFalse,
-      );
+      expect(ImageAttachmentExtractor.isSupportedExtension('pdf'), isFalse);
     });
 
     test('extracts a PNG image as a representative PNG frame', () async {
       final image = img.Image(width: 120, height: 80);
       final bytes = Uint8List.fromList(img.encodePng(image));
 
-      final frames =
-          await ImageAttachmentExtractor.extractImageFrames(
+      final frames = await ImageAttachmentExtractor.extractImageFrames(
         name: 'sample.png',
         bytes: bytes,
       );
@@ -54,8 +57,7 @@ void main() {
       final image = img.Image(width: 100, height: 60);
       final bytes = Uint8List.fromList(img.encodeJpg(image));
 
-      final frames =
-          await ImageAttachmentExtractor.extractImageFrames(
+      final frames = await ImageAttachmentExtractor.extractImageFrames(
         name: 'sample.jpg',
         bytes: bytes,
       );
@@ -65,50 +67,42 @@ void main() {
       expect(img.decodePng(frames.first.bytes), isNotNull);
     });
 
-    test('resizes oversized dimensions while preserving aspect ratio',
-        () async {
-      final image = img.Image(width: 1600, height: 800);
-      final bytes = Uint8List.fromList(img.encodePng(image));
+    test(
+      'resizes oversized dimensions while preserving aspect ratio',
+      () async {
+        final image = img.Image(width: 1600, height: 800);
+        final bytes = Uint8List.fromList(img.encodePng(image));
 
-      final frames =
-          await ImageAttachmentExtractor.extractImageFrames(
-        name: 'large.png',
-        bytes: bytes,
-      );
+        final frames = await ImageAttachmentExtractor.extractImageFrames(
+          name: 'large.png',
+          bytes: bytes,
+        );
 
-      expect(frames, hasLength(1));
-      expect(frames.first.width, 1280);
-      expect(frames.first.height, 640);
-    });
+        expect(frames, hasLength(1));
+        expect(frames.first.width, 1280);
+        expect(frames.first.height, 640);
+      },
+    );
 
-    test('extracts representative frames from an animated GIF',
-        () async {
+    test('extracts representative frames from an animated GIF', () async {
       final encoder = img.GifEncoder();
 
       for (var index = 0; index < 5; index++) {
         final frame = img.Image(width: 32, height: 24);
-        frame.clear(img.ColorRgb8(
-          index * 40,
-          100,
-          200 - index * 30,
-        ));
+        frame.clear(img.ColorRgb8(index * 40, 100, 200 - index * 30));
         encoder.addFrame(frame, duration: 10);
       }
 
       final encoded = encoder.finish();
       expect(encoded, isNotNull);
 
-      final frames =
-          await ImageAttachmentExtractor.extractImageFrames(
+      final frames = await ImageAttachmentExtractor.extractImageFrames(
         name: 'animation.gif',
         bytes: Uint8List.fromList(encoded!),
       );
 
       expect(frames, hasLength(3));
-      expect(
-        frames.map((frame) => frame.frameIndex).toList(),
-        [0, 2, 4],
-      );
+      expect(frames.map((frame) => frame.frameIndex).toList(), [0, 2, 4]);
 
       for (final frame in frames) {
         expect(frame.totalFrames, 5);
@@ -133,9 +127,7 @@ void main() {
       await expectLater(
         ImageAttachmentExtractor.extractImageFrames(
           name: 'large.png',
-          bytes: Uint8List(
-            ImageAttachmentExtractor.maxInputBytes + 1,
-          ),
+          bytes: Uint8List(ImageAttachmentExtractor.maxInputBytes + 1),
         ),
         throwsA(isA<AttachmentAnalysisException>()),
       );

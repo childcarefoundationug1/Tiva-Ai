@@ -35,12 +35,9 @@ class OfficeAttachmentExtractor {
   static const int maxWorksheets = 50;
 
   static const Map<String, String> _mimeTypes = {
-    'docx':
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'xlsx':
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    'pptx':
-        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   };
 
   static bool isSupportedExtension(String extension) {
@@ -54,10 +51,7 @@ class OfficeAttachmentExtractor {
   }) async {
     final result = await compute<Map<String, Object?>, Map<String, Object?>>(
       _extractOfficeInBackground,
-      <String, Object?>{
-        'name': name,
-        'bytes': bytes,
-      },
+      <String, Object?>{'name': name, 'bytes': bytes},
     );
 
     final error = result['error'];
@@ -69,9 +63,7 @@ class OfficeAttachmentExtractor {
     final mimeType = result['mimeType'];
     final wasTruncated = result['wasTruncated'];
 
-    if (content is! String ||
-        mimeType is! String ||
-        wasTruncated is! bool) {
+    if (content is! String || mimeType is! String || wasTruncated is! bool) {
       throw const AttachmentAnalysisException(
         'TIVA could not read this Office document.',
       );
@@ -254,14 +246,17 @@ class OfficeAttachmentExtractor {
       }
     }
 
-    final worksheetPaths = entries.keys
-        .where((path) => RegExp(r'^xl/worksheets/sheet\d+\.xml$').hasMatch(path))
-        .toList()
-      ..sort((a, b) {
-        final aNumber = _numberFromPath(a);
-        final bNumber = _numberFromPath(b);
-        return aNumber.compareTo(bNumber);
-      });
+    final worksheetPaths =
+        entries.keys
+            .where(
+              (path) => RegExp(r'^xl/worksheets/sheet\d+\.xml$').hasMatch(path),
+            )
+            .toList()
+          ..sort((a, b) {
+            final aNumber = _numberFromPath(a);
+            final bNumber = _numberFromPath(b);
+            return aNumber.compareTo(bNumber);
+          });
 
     if (worksheetPaths.length > maxWorksheets) {
       throw const AttachmentAnalysisException(
@@ -271,9 +266,7 @@ class OfficeAttachmentExtractor {
 
     final output = StringBuffer();
 
-    for (var sheetIndex = 0;
-        sheetIndex < worksheetPaths.length;
-        sheetIndex++) {
+    for (var sheetIndex = 0; sheetIndex < worksheetPaths.length; sheetIndex++) {
       final path = worksheetPaths[sheetIndex];
       final xml = _readXml(entries, path);
       if (xml == null) continue;
@@ -295,9 +288,7 @@ class OfficeAttachmentExtractor {
             (element) => element.name.local == 'v',
           );
 
-          final rawValue = valueNode.isEmpty
-              ? ''
-              : valueNode.first.innerText;
+          final rawValue = valueNode.isEmpty ? '' : valueNode.first.innerText;
 
           var value = rawValue;
 
@@ -338,14 +329,17 @@ class OfficeAttachmentExtractor {
   }
 
   static String _extractPresentation(Map<String, ArchiveFile> entries) {
-    final slidePaths = entries.keys
-        .where((path) => RegExp(r'^ppt/slides/slide\d+\.xml$').hasMatch(path))
-        .toList()
-      ..sort((a, b) {
-        final aNumber = _numberFromPath(a);
-        final bNumber = _numberFromPath(b);
-        return aNumber.compareTo(bNumber);
-      });
+    final slidePaths =
+        entries.keys
+            .where(
+              (path) => RegExp(r'^ppt/slides/slide\d+\.xml$').hasMatch(path),
+            )
+            .toList()
+          ..sort((a, b) {
+            final aNumber = _numberFromPath(a);
+            final bNumber = _numberFromPath(b);
+            return aNumber.compareTo(bNumber);
+          });
 
     if (slidePaths.length > maxSlides) {
       throw const AttachmentAnalysisException(
@@ -378,10 +372,7 @@ class OfficeAttachmentExtractor {
     return output.toString();
   }
 
-  static String? _readXml(
-    Map<String, ArchiveFile> entries,
-    String path,
-  ) {
+  static String? _readXml(Map<String, ArchiveFile> entries, String path) {
     final entry = entries[path];
     if (entry == null) return null;
 
@@ -440,10 +431,7 @@ Map<String, Object?> _extractOfficeInBackground(
       );
     }
 
-    return OfficeAttachmentExtractor._extractSync(
-      name: name,
-      bytes: bytes,
-    );
+    return OfficeAttachmentExtractor._extractSync(name: name, bytes: bytes);
   } on AttachmentAnalysisException catch (error) {
     return <String, Object?>{'error': error.message};
   } catch (_) {

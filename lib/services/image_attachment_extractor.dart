@@ -59,10 +59,7 @@ class ImageAttachmentExtractor {
   }) async {
     final result = await compute<Map<String, Object?>, Map<String, Object?>>(
       _extractImageFramesInBackground,
-      <String, Object?>{
-        'name': name,
-        'bytes': bytes,
-      },
+      <String, Object?>{'name': name, 'bytes': bytes},
     );
 
     final error = result['error'];
@@ -79,31 +76,33 @@ class ImageAttachmentExtractor {
       );
     }
 
-    return rawFrames.map((rawFrame) {
-      if (rawFrame is! Map) {
-        throw const AttachmentAnalysisException(
-          'TIVA could not read an extracted image frame.',
-        );
-      }
+    return rawFrames
+        .map((rawFrame) {
+          if (rawFrame is! Map) {
+            throw const AttachmentAnalysisException(
+              'TIVA could not read an extracted image frame.',
+            );
+          }
 
-      final frameBytes = rawFrame['bytes'];
+          final frameBytes = rawFrame['bytes'];
 
-      if (frameBytes is! Uint8List) {
-        throw const AttachmentAnalysisException(
-          'TIVA could not read the extracted image data.',
-        );
-      }
+          if (frameBytes is! Uint8List) {
+            throw const AttachmentAnalysisException(
+              'TIVA could not read the extracted image data.',
+            );
+          }
 
-      return ExtractedImageFrame(
-        name: rawFrame['name'] as String,
-        frameIndex: rawFrame['frameIndex'] as int,
-        totalFrames: rawFrame['totalFrames'] as int,
-        mimeType: rawFrame['mimeType'] as String,
-        bytes: frameBytes,
-        width: rawFrame['width'] as int,
-        height: rawFrame['height'] as int,
-      );
-    }).toList(growable: false);
+          return ExtractedImageFrame(
+            name: rawFrame['name'] as String,
+            frameIndex: rawFrame['frameIndex'] as int,
+            totalFrames: rawFrame['totalFrames'] as int,
+            mimeType: rawFrame['mimeType'] as String,
+            bytes: frameBytes,
+            width: rawFrame['width'] as int,
+            height: rawFrame['height'] as int,
+          );
+        })
+        .toList(growable: false);
   }
 
   static Map<String, Object?> _extractImageFramesSync({
@@ -119,9 +118,7 @@ class ImageAttachmentExtractor {
     }
 
     if (bytes.isEmpty) {
-      throw const AttachmentAnalysisException(
-        'The selected image is empty.',
-      );
+      throw const AttachmentAnalysisException('The selected image is empty.');
     }
 
     if (bytes.length > maxInputBytes) {
@@ -249,18 +246,15 @@ class ImageAttachmentExtractor {
       return List<int>.generate(totalFrames, (index) => index);
     }
 
-    final indexes = <int>{
-      0,
-      totalFrames ~/ 2,
-      totalFrames - 1,
-    };
+    final indexes = <int>{0, totalFrames ~/ 2, totalFrames - 1};
 
     return indexes.toList()..sort();
   }
 
   static img.Image _resizeIfNeeded(img.Image source) {
-    final largestDimension =
-        source.width > source.height ? source.width : source.height;
+    final largestDimension = source.width > source.height
+        ? source.width
+        : source.height;
 
     if (largestDimension <= maxDimension) {
       return source;
@@ -301,9 +295,7 @@ Map<String, Object?> _extractImageFramesInBackground(
     final bytes = arguments['bytes'];
 
     if (name is! String || bytes is! Uint8List) {
-      return <String, Object?>{
-        'error': 'TIVA received invalid image data.',
-      };
+      return <String, Object?>{'error': 'TIVA received invalid image data.'};
     }
 
     return ImageAttachmentExtractor._extractImageFramesSync(
