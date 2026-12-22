@@ -66,9 +66,7 @@ class AttachmentAnalysisService {
     }
 
     if (bytes.isEmpty) {
-      throw const AttachmentAnalysisException(
-        'The selected file is empty.',
-      );
+      throw const AttachmentAnalysisException('The selected file is empty.');
     }
 
     if (bytes.length > maxInputBytes) {
