@@ -157,11 +157,7 @@ class AiService {
 
     try {
       response = await _client
-          .post(
-            uri,
-            headers: headers,
-            body: body,
-          )
+          .post(uri, headers: headers, body: body)
           .timeout(const Duration(seconds: 180));
     } on SocketException {
       throw AiServiceException(
@@ -561,11 +557,7 @@ class AiService {
 
     try {
       response = await _client
-          .post(
-            uri,
-            headers: headers,
-            body: jsonEncode(requestBody),
-          )
+          .post(uri, headers: headers, body: jsonEncode(requestBody))
           .timeout(const Duration(seconds: 180));
     } on SocketException {
       throw AiServiceException(
