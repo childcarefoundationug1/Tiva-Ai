@@ -83,6 +83,135 @@ class AiService {
     return fallback;
   }
 
+  Future<String> analyzeFile({
+    required String name,
+    required String mimeType,
+    required String content,
+    String prompt = 'Analyze this file and answer the user accurately.',
+    String mode = 'companion',
+  }) async {
+    if (name.trim().isEmpty || name.length > 255) {
+      throw AiServiceException(
+        'The file name is missing or too long.',
+        showOriginalMessage: true,
+      );
+    }
+
+    if (content.trim().isEmpty || content.length > 100000) {
+      throw AiServiceException(
+        'The file is empty or contains too much text to analyze.',
+        showOriginalMessage: true,
+      );
+    }
+
+    if (prompt.length > 4000) {
+      throw AiServiceException(
+        'The file-analysis instruction is too long.',
+        showOriginalMessage: true,
+      );
+    }
+
+    const supportedMimeTypes = {
+      'text/plain',
+      'text/markdown',
+      'text/csv',
+      'text/html',
+      'text/xml',
+      'application/json',
+      'application/pdf',
+      'application/rtf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-powerpoint',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    };
+
+    if (!supportedMimeTypes.contains(mimeType)) {
+      throw AiServiceException(
+        'This file format is not currently supported for document analysis.',
+        showOriginalMessage: true,
+      );
+    }
+
+    final body = jsonEncode({
+      'name': name,
+      'mimeType': mimeType,
+      'content': content,
+      'prompt': prompt,
+      'mode': mode,
+    });
+
+    if (utf8.encode(body).length > 200 * 1024) {
+      throw AiServiceException(
+        'This file contains too much extracted text to send safely. Please use a smaller file.',
+        showOriginalMessage: true,
+      );
+    }
+
+    final uri = _endpoint('/v1/files/analyze');
+    final headers = await _authenticatedHeaders();
+
+    late final http.Response response;
+
+    try {
+      response = await _client
+          .post(
+            uri,
+            headers: headers,
+            body: body,
+          )
+          .timeout(const Duration(seconds: 180));
+    } on SocketException {
+      throw AiServiceException(
+        'Your internet connection was interrupted. Check your connection and try again.',
+        isOffline: true,
+        showOriginalMessage: true,
+      );
+    } on http.ClientException {
+      throw AiServiceException(
+        'Your internet connection was interrupted. Check your connection and try again.',
+        isOffline: true,
+        showOriginalMessage: true,
+      );
+    } on TimeoutException {
+      throw AiServiceException(
+        'File analysis is taking longer than expected because the connection is slow. Please try again.',
+        showOriginalMessage: true,
+      );
+    }
+
+    if (response.statusCode != 200) {
+      throw AiServiceException(
+        _readErrorMessage(
+          response.body,
+          'File analysis failed with HTTP ${response.statusCode}.',
+        ),
+      );
+    }
+
+    final decoded = jsonDecode(response.body);
+
+    if (decoded is! Map ||
+        decoded['success'] != true ||
+        decoded['reply'] is! String) {
+      throw AiServiceException(
+        'TIVA returned an invalid file-analysis response.',
+      );
+    }
+
+    final reply = (decoded['reply'] as String).trim();
+
+    if (reply.isEmpty) {
+      throw AiServiceException(
+        'TIVA could not produce a file-analysis response.',
+      );
+    }
+
+    return reply;
+  }
+
   Future<String> analyzeImage({
     required Uint8List imageBytes,
     required String mimeType,
@@ -362,7 +491,10 @@ class AiService {
     }
   }
 
-  Future<Uint8List> generateImage(String prompt) async {
+  Future<Uint8List> generateImage(
+    String prompt, {
+    List<Uint8List> referenceImages = const [],
+  }) async {
     final cleanPrompt = prompt.trim();
 
     if (cleanPrompt.isEmpty || cleanPrompt.length > 2048) {
@@ -372,8 +504,58 @@ class AiService {
       );
     }
 
+    if (referenceImages.length > 4) {
+      throw AiServiceException(
+        'You can use up to four reference images.',
+        showOriginalMessage: true,
+      );
+    }
+
+    var totalReferenceBytes = 0;
+
+    for (final image in referenceImages) {
+      if (image.isEmpty ||
+          image.length > 1200 * 1024 ||
+          image.length < 24 ||
+          image[0] != 0x89 ||
+          image[1] != 0x50 ||
+          image[2] != 0x4E ||
+          image[3] != 0x47 ||
+          image[4] != 0x0D ||
+          image[5] != 0x0A ||
+          image[6] != 0x1A ||
+          image[7] != 0x0A) {
+        throw AiServiceException(
+          'Reference images must be valid PNG images no larger than 1.2 MB.',
+          showOriginalMessage: true,
+        );
+      }
+
+      totalReferenceBytes += image.length;
+    }
+
+    if (totalReferenceBytes > 4 * 1024 * 1024) {
+      throw AiServiceException(
+        'The combined reference images are too large.',
+        showOriginalMessage: true,
+      );
+    }
+
     final uri = _endpoint('/v1/images/generate');
     final headers = await _authenticatedHeaders();
+
+    final requestBody = <String, dynamic>{
+      'prompt': cleanPrompt,
+      'steps': 4,
+      'referenceImages': referenceImages
+          .map(
+            (image) => {
+              'mimeType': 'image/png',
+              'imageBase64': base64Encode(image),
+            },
+          )
+          .toList(),
+    };
 
     late final http.Response response;
 
@@ -382,7 +564,7 @@ class AiService {
           .post(
             uri,
             headers: headers,
-            body: jsonEncode({'prompt': cleanPrompt, 'steps': 4}),
+            body: jsonEncode(requestBody),
           )
           .timeout(const Duration(seconds: 180));
     } on SocketException {
