@@ -1202,6 +1202,31 @@ async function generateImage(request, env) {
   }
 }
 
+function safeStreamDiagnostic(error) {
+  const name = typeof error?.name === "string"
+    ? error.name.slice(0, 80)
+    : "Error";
+
+  const rawMessage = typeof error?.message === "string"
+    ? error.message
+    : String(error ?? "Unknown streaming failure");
+
+  const message = rawMessage
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[REDACTED_JWT]")
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]")
+    .slice(0, 600);
+
+  const stack = typeof error?.stack === "string"
+    ? error.stack
+        .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+        .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[REDACTED_JWT]")
+        .slice(0, 1800)
+    : undefined;
+
+  return { name, message, ...(stack ? { stack } : {}) };
+}
+
 async function chat(request, env, streaming) {
   const auth = await authenticateRequest(request, env);
 
@@ -1333,6 +1358,11 @@ async function chat(request, env, streaming) {
         throw error;
       }
 
+      console.error(
+        "TIVA streaming agent failed after sending its first token:",
+        safeStreamDiagnostic(error)
+      );
+
       sendEvent({
         error: "TIVA could not complete this response. Please try again."
       });
@@ -1358,7 +1388,7 @@ async function chat(request, env, streaming) {
       }
     });
   } catch (error) {
-    console.error("TIVA STREAM DIAGNOSTIC:", error?.stack || error);
+    console.error("TIVA streaming request failed before the first token:", safeStreamDiagnostic(error));
 
     return jsonResponse({
       success: false,
