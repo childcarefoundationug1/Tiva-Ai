@@ -50,6 +50,7 @@ class _PickedAttachment {
 
   _PickedAttachment({required PlatformFile file})
     : file = file,
+      previewBytes = null,
       sourcePath = file.path,
       name = file.name,
       extension = file.extension,
