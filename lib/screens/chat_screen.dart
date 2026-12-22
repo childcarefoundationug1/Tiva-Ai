@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:path_provider/path_provider.dart';
 import 'package:file_picker/file_picker.dart';
@@ -42,9 +43,11 @@ class _PickedAttachment {
   final String? extension;
   final int size;
   final Uint8List? previewBytes;
+  final String? sourcePath;
 
   _PickedAttachment({required PlatformFile file, this.previewBytes})
     : file = file,
+      sourcePath = file.path,
       name = file.name,
       extension = file.extension,
       size = file.lengthSync() ?? 0;
@@ -54,23 +57,29 @@ class _PickedAttachment {
     required this.size,
     required this.extension,
     required this.previewBytes,
+    this.sourcePath,
   }) : file = null;
 
   Future<int> getLength() async {
     final source = file;
-    if (source == null) return size;
+    if (source != null) {
+      final knownLength = source.lengthSync();
+      return knownLength ?? await source.length() ?? size;
+    }
 
-    final knownLength = source.lengthSync();
-    return knownLength ?? await source.length() ?? size;
+    final path = sourcePath;
+    if (path != null) return File(path).length();
+
+    return size;
   }
 
-  Future<Uint8List> readBytes() async {
-    final preview = previewBytes;
-    if (preview != null) return preview;
+  Future<Uint8List> readOriginalBytes() async {
+    final path = sourcePath;
+    if (path != null) return File(path).readAsBytes();
 
     final source = file;
     if (source == null) {
-      throw StateError('Attachment has no readable source.');
+      throw StateError('Attachment has no readable original source.');
     }
 
     return source.readAsBytes();
@@ -410,7 +419,7 @@ class ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  bool _isImageGenerationPrompt(String value) {
+  bool _isImageGenerationPrompt(String value, {bool hasReferences = false}) {
     final prompt = value.trim().toLowerCase();
     if (prompt.isEmpty) return false;
 
@@ -418,6 +427,23 @@ class ChatScreenState extends State<ChatScreen> {
     if (RegExp(r'^(how|what|why|when|where|explain|describe|tell me about)\b')
         .hasMatch(prompt)) {
       return false;
+    }
+
+    // With attached images, recognize natural conversational
+    // editing instructions, including questions and polite requests.
+    if (hasReferences &&
+        RegExp(
+          r'^(?:(?:hey\s+tiva|tiva[,]?)\s+)?'
+          r'(?:(?:please|kindly)\s+)?'
+          r'(?:(?:(?:can|could|would)\s+you|'
+          r'i\s+want\s+you\s+to)\s+)?'
+          r'(?:(?:please|kindly)\s+)?'
+          r'(change|edit|modify|transform|restyle|redesign|'
+          r'replace|remove|add|alter|retouch|enhance|'
+          r'crop|recolour|recolor|turn|brighten|darken|'
+          r'blur|sharpen|restore|upscale|make)\b',
+        ).hasMatch(prompt)) {
+      return true;
     }
 
     // Recognize direct image-generation instructions.
@@ -491,12 +517,90 @@ class ChatScreenState extends State<ChatScreen> {
     return visualStyle.hasMatch(prompt);
   }
 
-  Future<void> generateImage() async {
-    if (sending || !mounted) return;
-    await _generateImageFromPrompt(controller.text.trim());
+  Future<Uint8List> _resizeReferenceImage({
+    String? sourcePath,
+    Uint8List? bytes,
+    required int maxBytes,
+    int maxDimension = 511,
+  }) async {
+    if ((sourcePath == null) == (bytes == null)) {
+      throw ArgumentError(
+        'Provide exactly one image source: a file path or image bytes.',
+      );
+    }
+
+    final dimensions = <int>[
+      maxDimension,
+      384,
+      256,
+      192,
+      128,
+      96,
+      64,
+    ].where((value) => value <= maxDimension).toSet().toList();
+
+    for (final dimension in dimensions) {
+      ui.Codec? codec;
+      ui.FrameInfo? frame;
+
+      try {
+        final buffer = sourcePath != null
+            ? await ui.ImmutableBuffer.fromFilePath(sourcePath)
+            : await ui.ImmutableBuffer.fromUint8List(bytes!);
+
+        codec = await ui.instantiateImageCodecWithSize(
+          buffer,
+          getTargetSize: (width, height) {
+            if (width <= 0 || height <= 0) {
+              throw StateError('Invalid image dimensions.');
+            }
+
+            final longestSide = width > height ? width : height;
+            final scale = longestSide > dimension
+                ? dimension / longestSide
+                : 1.0;
+
+            return ui.TargetImageSize(
+              width: (width * scale).round().clamp(1, dimension).toInt(),
+              height: (height * scale).round().clamp(1, dimension).toInt(),
+            );
+          },
+        );
+
+        frame = await codec.getNextFrame();
+
+        final data = await frame.image.toByteData(
+          format: ui.ImageByteFormat.png,
+        );
+
+        if (data == null) {
+          throw StateError('Could not encode the resized image.');
+        }
+
+        final result = data.buffer.asUint8List(
+          data.offsetInBytes,
+          data.lengthInBytes,
+        );
+
+        if (result.length <= maxBytes) {
+          return result;
+        }
+      } finally {
+        frame?.image.dispose();
+        codec?.dispose();
+      }
+    }
+
+    throw FormatException(
+      'The image could not be reduced enough to meet the processing limit.',
+    );
   }
 
-  Future<void> _generateImageFromPrompt(String prompt) async {
+  Future<void> _generateImageFromPrompt(
+    String prompt, {
+    List<_PickedAttachment>? referenceAttachments,
+    List<Map<String, String>> existingReferenceMetadata = const [],
+  }) async {
     if (sending || !mounted) return;
 
     if (prompt.isEmpty) {
@@ -512,15 +616,6 @@ class ChatScreenState extends State<ChatScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Image prompts must not exceed 2048 characters.'),
-        ),
-      );
-      return;
-    }
-
-    if (_pendingAttachments.isNotEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Remove attachments before generating an image.'),
         ),
       );
       return;
@@ -546,6 +641,136 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
+    const supportedReferenceExtensions = {'jpg', 'jpeg', 'png', 'webp'};
+
+    final attachmentsToGenerate =
+        referenceAttachments ?? _pendingAttachments;
+
+    if (attachmentsToGenerate.length > 4) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Image generation supports up to four reference images.'),
+        ),
+      );
+      return;
+    }
+
+    if (referenceAttachments != null &&
+        existingReferenceMetadata.length != attachmentsToGenerate.length) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('The saved reference image information is incomplete.'),
+        ),
+      );
+      return;
+    }
+
+    final referenceImages = <Uint8List>[];
+    final attachmentMetadata = <Map<String, String>>[];
+
+    if (attachmentsToGenerate.isNotEmpty) {
+      try {
+        final appDirectory = await getApplicationDocumentsDirectory();
+        final attachmentDirectory = Directory(
+          '${appDirectory.path}/chat_attachments',
+        );
+        await attachmentDirectory.create(recursive: true);
+
+        var totalReferenceBytes = 0;
+
+        for (var index = 0; index < attachmentsToGenerate.length; index++) {
+          final item = attachmentsToGenerate[index];
+          final name = item.name;
+          final extension = (item.extension ??
+                  (name.contains('.') ? name.split('.').last : ''))
+              .toLowerCase();
+
+          if (!supportedReferenceExtensions.contains(extension)) {
+            throw FormatException(
+              'Reference images must be JPEG, PNG or WebP: $name',
+            );
+          }
+
+          final originalLength = await item.getLength();
+
+          if (originalLength <= 0) {
+            throw FormatException('The image is empty: $name');
+          }
+
+          Uint8List? fallbackBytes;
+
+          if (item.sourcePath == null) {
+            fallbackBytes = await item.readOriginalBytes();
+
+            if (fallbackBytes.isEmpty) {
+              throw FormatException('The image is empty: $name');
+            }
+          }
+
+          if (referenceAttachments != null) {
+            attachmentMetadata.add(
+              Map<String, String>.from(existingReferenceMetadata[index]),
+            );
+          } else {
+            final safeName = name.replaceAll(
+              RegExp(r'[^a-zA-Z0-9._-]'),
+              '_',
+            );
+
+            final storedFile = File(
+              '${attachmentDirectory.path}/'
+              '${DateTime.now().microsecondsSinceEpoch}_${index}_$safeName',
+            );
+
+            if (item.sourcePath != null) {
+              await File(item.sourcePath!).copy(storedFile.path);
+            } else {
+              await storedFile.writeAsBytes(
+                fallbackBytes!,
+                flush: true,
+              );
+            }
+
+            attachmentMetadata.add({
+              'name': name,
+              'extension': extension,
+              'path': storedFile.path,
+            });
+          }
+
+          final pngBytes = await _resizeReferenceImage(
+            sourcePath: item.sourcePath,
+            bytes: fallbackBytes,
+            maxBytes: 1200 * 1024,
+            maxDimension: 511,
+          );
+
+          totalReferenceBytes += pngBytes.length;
+
+          if (totalReferenceBytes > 4 * 1024 * 1024) {
+            throw const FormatException(
+              'The combined reference images exceed the 4 MB limit.',
+            );
+          }
+
+          referenceImages.add(pngBytes);
+        }
+      } catch (e) {
+        if (!mounted) return;
+
+        final message = e is FormatException
+            ? e.message.toString()
+            : 'TIVA could not prepare the reference image. Please try again.';
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message)),
+        );
+        return;
+      }
+    }
+
+    if (!mounted) return;
+
     controller.clear();
 
     late int generationMessageIndex;
@@ -556,11 +781,22 @@ class ChatScreenState extends State<ChatScreen> {
         conversationTitle = clean.isEmpty
             ? 'Image conversation'
             : clean.length > 30
-            ? '${clean.substring(0, 30)}…'
-            : clean;
+                ? '${clean.substring(0, 30)}…'
+                : clean;
       }
 
-      messages.add(_ChatMessage('user', prompt, sentAt: DateTime.now()));
+      messages.add(
+        _ChatMessage(
+          'user',
+          prompt,
+          attachments: attachmentMetadata,
+          sentAt: DateTime.now(),
+        ),
+      );
+
+      if (referenceAttachments == null) {
+        _pendingAttachments.clear();
+      }
 
       messages.add(
         _ChatMessage(
@@ -585,7 +821,10 @@ class ChatScreenState extends State<ChatScreen> {
         // Generation must continue if local history saving fails.
       }
 
-      final bytes = await service.generateImage(prompt);
+      final bytes = await service.generateImage(
+        prompt,
+        referenceImages: referenceImages,
+      );
 
       if (!mounted) return;
 
@@ -635,9 +874,9 @@ class ChatScreenState extends State<ChatScreen> {
       final message = serviceError?.isOffline == true
           ? 'No internet connection. Check your connection and try again.'
           : serviceError != null && !serviceError.showOriginalMessage
-          ? 'TIVA could not generate the image. Please try again.'
-          : serviceError?.message ??
-                'Image generation failed. Please try again.';
+              ? 'TIVA could not generate the image. Please try again.'
+              : serviceError?.message ??
+                  'Image generation failed. Please try again.';
 
       setState(() {
         messages[generationMessageIndex] = _ChatMessage(
@@ -723,8 +962,7 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
-    final retryAssistantIndex =
-        retrying ? _retryAssistantIndex : null;
+    final retryAssistantIndex = retrying ? _retryAssistantIndex : null;
 
     await _stopResponseSpeech();
     if (!mounted) return;
@@ -754,16 +992,14 @@ class ChatScreenState extends State<ChatScreen> {
         ? messages[retryMessageIndex].content
         : controller.text.trim();
 
-    if (!retrying &&
-        text.isEmpty &&
-        _pendingAttachments.isEmpty) {
+    if (!retrying && text.isEmpty && _pendingAttachments.isEmpty) {
       return;
     }
 
     final visionAttachments = <_PickedAttachment>[];
 
     if (!retrying && _pendingAttachments.isNotEmpty) {
-      const imageExtensions = {'jpg', 'jpeg', 'png', 'webp'};
+      const visionImageExtensions = {'jpg', 'jpeg', 'png', 'webp'};
 
       for (final attachment in _pendingAttachments) {
         final extension =
@@ -773,32 +1009,22 @@ class ChatScreenState extends State<ChatScreen> {
                         : ''))
                 .toLowerCase();
 
-        if (!imageExtensions.contains(extension)) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'TIVA image analysis currently supports JPEG, PNG and WebP.',
-              ),
-            ),
-          );
-          return;
-        }
-
         final length = await attachment.getLength();
 
-        if (length <= 0 || length > 5 * 1024 * 1024) {
+        if (length <= 0) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(
-                '${attachment.name} is empty or exceeds the 5 MB '
-                'per-image limit.',
-              ),
+              content: Text('${attachment.name} is empty.'),
             ),
           );
           return;
         }
 
-        visionAttachments.add(attachment);
+        // Only supported image formats enter the existing vision pipeline.
+        // Other files remain valid attachments and are stored normally.
+        if (visionImageExtensions.contains(extension)) {
+          visionAttachments.add(attachment);
+        }
       }
     }
 
@@ -876,6 +1102,11 @@ class ChatScreenState extends State<ChatScreen> {
     } else if (_pendingAttachments.isEmpty) {
       // Reuse the latest earlier user image for text-only follow-up questions.
       for (final message in messages.reversed) {
+        if (message.imagePath != null && message.imagePath!.isNotEmpty) {
+          imageContextMessage = message;
+          break;
+        }
+
         if (message.role != 'user') continue;
 
         final containsSupportedImage = message.attachments.any(
@@ -893,6 +1124,56 @@ class ChatScreenState extends State<ChatScreen> {
 
     if (imageContextMessage != null) {
       final originalMessage = imageContextMessage;
+
+      if (originalMessage.imagePath != null &&
+          originalMessage.imagePath!.isNotEmpty) {
+        final generatedFile = File(originalMessage.imagePath!);
+
+        try {
+          if (!await generatedFile.exists()) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'The previously generated image is no longer available.',
+                ),
+              ),
+            );
+            return;
+          }
+
+          final length = await generatedFile.length();
+
+          if (length <= 0) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'The previous generated image is empty.',
+                ),
+              ),
+            );
+            return;
+          }
+
+          visionAttachments.add(
+            _PickedAttachment.restored(
+              name: 'tiva_generated_image.jpg',
+              size: length,
+              extension: 'jpg',
+              previewBytes: null,
+              sourcePath: generatedFile.path,
+            ),
+          );
+        } catch (_) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'TIVA could not read the previous generated image.',
+              ),
+            ),
+          );
+          return;
+        }
+      }
 
       for (final attachment in originalMessage.attachments) {
         final extension = (attachment['extension'] ?? '').toLowerCase();
@@ -930,26 +1211,24 @@ class ChatScreenState extends State<ChatScreen> {
 
           final length = await imageFile.length();
 
-          if (length <= 0 || length > 5 * 1024 * 1024) {
+          if (length <= 0) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
-                content: Text(
-                  'The original image is empty or exceeds the 5 MB limit.',
-                ),
+                content: Text('The original image is empty.'),
               ),
             );
             return;
           }
 
           final name = attachment['name'] ?? 'image.$extension';
-          final bytes = await imageFile.readAsBytes();
 
           visionAttachments.add(
             _PickedAttachment.restored(
               name: name,
               size: length,
               extension: extension,
-              previewBytes: bytes,
+              previewBytes: null,
+              sourcePath: imageFile.path,
             ),
           );
         } catch (_) {
@@ -974,11 +1253,58 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
 
+    const generationImageExtensions = {'jpg', 'jpeg', 'png', 'webp'};
+
+    final generationAttachments = _pendingAttachments.isNotEmpty
+        ? _pendingAttachments
+        : visionAttachments;
+
+    final generationReferencesSupported = generationAttachments.every((item) {
+      final extension = (item.extension ??
+              (item.name.contains('.') ? item.name.split('.').last : ''))
+          .toLowerCase();
+      return generationImageExtensions.contains(extension);
+    });
+
+    final generationReferenceMetadata =
+        _pendingAttachments.isNotEmpty || imageContextMessage == null
+            ? const <Map<String, String>>[]
+            : imageContextMessage.imagePath != null
+                ? [
+                    {
+                      'name': 'tiva_generated_image.jpg',
+                      'extension': 'jpg',
+                      'path': imageContextMessage.imagePath!,
+                    },
+                  ]
+                : imageContextMessage.attachments
+                    .where(
+                      (attachment) => generationImageExtensions.contains(
+                        (attachment['extension'] ?? '').toLowerCase(),
+                      ),
+                    )
+                    .map(
+                      (attachment) => Map<String, String>.from(attachment),
+                    )
+                    .toList();
+
     if (!retrying &&
         editingIndex == null &&
-        _pendingAttachments.isEmpty &&
-        _isImageGenerationPrompt(text)) {
-      await _generateImageFromPrompt(text);
+        text.isNotEmpty &&
+        generationReferencesSupported &&
+        generationAttachments.length <= 4 &&
+        _isImageGenerationPrompt(
+          text,
+          hasReferences: generationAttachments.isNotEmpty,
+        )) {
+      await _generateImageFromPrompt(
+        text,
+        referenceAttachments: _pendingAttachments.isEmpty &&
+                generationAttachments.isNotEmpty
+            ? generationAttachments
+            : null,
+        existingReferenceMetadata: generationReferenceMetadata,
+      );
       return;
     }
 
@@ -1000,11 +1326,7 @@ class ChatScreenState extends State<ChatScreen> {
                       (name.contains('.') ? name.split('.').last : ''))
                   .toLowerCase();
 
-          final bytes = item.previewBytes ?? await item.readBytes();
-
-          if (bytes.isEmpty || bytes.length > 5 * 1024 * 1024) {
-            throw Exception('Invalid image size: $name');
-          }
+          final sourcePath = item.sourcePath;
 
           final safeName = name.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
 
@@ -1013,7 +1335,15 @@ class ChatScreenState extends State<ChatScreen> {
             '${DateTime.now().microsecondsSinceEpoch}_${index}_$safeName',
           );
 
-          await storedFile.writeAsBytes(bytes, flush: true);
+          if (sourcePath != null) {
+            await File(sourcePath).copy(storedFile.path);
+          } else {
+            final originalBytes = await item.readOriginalBytes();
+            if (originalBytes.isEmpty) {
+              throw Exception('Invalid empty attachment: $name');
+            }
+            await storedFile.writeAsBytes(originalBytes, flush: true);
+          }
 
           attachmentMetadata.add({
             'name': name,
@@ -1026,7 +1356,7 @@ class ChatScreenState extends State<ChatScreen> {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text(
-                'TIVA could not save the selected image. Please try again.',
+                'TIVA could not save the selected attachment. Please try again.',
               ),
             ),
           );
@@ -1099,8 +1429,7 @@ class ChatScreenState extends State<ChatScreen> {
 
     _scrollToBottom();
 
-    int? responseMessageIndex =
-        retrying ? retryAssistantIndex : null;
+    int? responseMessageIndex = retrying ? retryAssistantIndex : null;
 
     try {
       // Saving locally is attempted, but must not prevent the AI request.
@@ -1144,14 +1473,36 @@ class ChatScreenState extends State<ChatScreen> {
             'webp': 'image/webp',
           };
 
-          final mimeType = imageMimeTypes[extension]!;
+          final originalLength = await attachment.getLength();
 
-          final imageBytes =
-              attachment.previewBytes ?? await attachment.readBytes();
-
-          if (imageBytes.isEmpty || imageBytes.length > 5 * 1024 * 1024) {
+          if (originalLength <= 0) {
             throw AiServiceException(
-              '${attachment.name} exceeds the 5 MB per-image limit.',
+              '${attachment.name} is empty.',
+              showOriginalMessage: true,
+            );
+          }
+
+          late Uint8List imageBytes;
+          var mimeType = imageMimeTypes[extension]!;
+
+          if (originalLength > 5 * 1024 * 1024) {
+            imageBytes = await _resizeReferenceImage(
+              sourcePath: attachment.sourcePath,
+              bytes: attachment.sourcePath == null
+                  ? await attachment.readOriginalBytes()
+                  : null,
+              maxBytes: 5 * 1024 * 1024,
+              maxDimension: 1024,
+            );
+            mimeType = 'image/png';
+          } else {
+            imageBytes = await attachment.readOriginalBytes();
+          }
+
+          if (imageBytes.isEmpty ||
+              imageBytes.length > 5 * 1024 * 1024) {
+            throw AiServiceException(
+              'The prepared image could not meet the vision analysis limit.',
               showOriginalMessage: true,
             );
           }
@@ -1197,7 +1548,6 @@ class ChatScreenState extends State<ChatScreen> {
             responseMessageIndex = messages.length;
             messages.add(_ChatMessage('assistant', reply));
           }
-
         });
 
         _scrollToBottom();
@@ -1231,7 +1581,6 @@ class ChatScreenState extends State<ChatScreen> {
               responseMessageIndex = messages.length;
               messages.add(_ChatMessage('assistant', reply));
             }
-
           });
 
           _scrollToBottom();
@@ -1956,58 +2305,23 @@ class ChatScreenState extends State<ChatScreen> {
     try {
       final selected = await FilePicker.pickFiles(
         type: FileType.any,
+        allowMultiple: true,
         dialogTitle: 'Select files for TIVA',
       );
 
       if (!mounted || selected.isEmpty) return;
 
       final additions = <_PickedAttachment>[];
-      final rejected = <String>[];
 
       for (final file in selected) {
-        final knownLength = file.lengthSync();
-        final length = knownLength ?? await file.length() ?? 0;
-
-        if (length > 5 * 1024 * 1024) {
-          rejected.add('${file.name} (larger than 5 MB)');
-          continue;
-        }
-
-        final extension =
-            (file.extension ??
-                    (file.name.contains('.') ? file.name.split('.').last : ''))
-                .toLowerCase();
-
-        const imageExtensions = {'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'};
-
-        Uint8List? preview;
-
-        // Load only small image previews into memory.
-        // Document bytes are not loaded or persisted here.
-        if (imageExtensions.contains(extension) && length <= 2 * 1024 * 1024) {
-          try {
-            preview = await file.readAsBytes();
-          } catch (_) {
-            preview = null;
-          }
-        }
-
-        additions.add(_PickedAttachment(file: file, previewBytes: preview));
+        // Keep the original file as the attachment source.
+        // Do not load the complete image merely to display its preview.
+        additions.add(_PickedAttachment(file: file));
       }
 
       if (!mounted) return;
 
       setState(() => _pendingAttachments.addAll(additions));
-
-      if (rejected.isNotEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '${rejected.length} file(s) skipped. Images must be no larger than 5 MB each.',
-            ),
-          ),
-        );
-      }
     } catch (e) {
       if (!mounted) return;
 
@@ -2030,97 +2344,123 @@ class ChatScreenState extends State<ChatScreen> {
     }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'ATTACHED FILES (${_pendingAttachments.length})',
-            style: const TextStyle(
-              color: TivaColors.cyan,
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1,
-            ),
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 78,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _pendingAttachments.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, index) {
-                final item = _pendingAttachments[index];
-                final name = item.name;
-                final isImage = item.previewBytes != null;
+      padding: const EdgeInsets.fromLTRB(14, 7, 14, 3),
+      child: SizedBox(
+        height: 72,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: _pendingAttachments.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 9),
+          itemBuilder: (context, index) {
+            final item = _pendingAttachments[index];
+            final extension = (item.extension ??
+                    (item.name.contains('.')
+                        ? item.name.split('.').last
+                        : ''))
+                .toLowerCase();
+            const imageExtensions = {
+              'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'
+            };
+            final isImage = imageExtensions.contains(extension);
+            final imagePath = item.file?.path;
 
-                return Container(
-                  width: 220,
-                  padding: const EdgeInsets.all(7),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF202020),
-                    borderRadius: BorderRadius.circular(13),
-                    border: Border.all(
-                      color: TivaColors.cyan.withValues(alpha: .25),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: isImage
-                            ? Image.memory(
-                                item.previewBytes!,
-                                width: 48,
-                                height: 48,
-                                fit: BoxFit.cover,
-                              )
-                            : Container(
-                                width: 48,
-                                height: 48,
+            final previewIcon = {
+              'mp4': Icons.movie_outlined,
+              'mov': Icons.movie_outlined,
+              'mkv': Icons.movie_outlined,
+              'webm': Icons.movie_outlined,
+              'avi': Icons.movie_outlined,
+              'pdf': Icons.picture_as_pdf_outlined,
+              'doc': Icons.description_outlined,
+              'docx': Icons.description_outlined,
+              'txt': Icons.description_outlined,
+              'rtf': Icons.description_outlined,
+              'xls': Icons.table_chart_outlined,
+              'xlsx': Icons.table_chart_outlined,
+              'csv': Icons.table_chart_outlined,
+              'ppt': Icons.slideshow_outlined,
+              'pptx': Icons.slideshow_outlined,
+            }[extension] ?? Icons.insert_drive_file_outlined;
+
+            return SizedBox(
+              width: 66,
+              height: 66,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned.fill(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: isImage &&
+                              item.previewBytes != null
+                          ? Image.memory(
+                              item.previewBytes!,
+                              fit: BoxFit.cover,
+                              cacheWidth: 132,
+                              cacheHeight: 132,
+                              errorBuilder: (_, __, ___) => Container(
                                 color: TivaColors.cyan.withValues(alpha: .10),
-                                child: Icon(
-                                  Icons.insert_drive_file_outlined,
+                                child: const Icon(
+                                  Icons.broken_image_outlined,
                                   color: TivaColors.cyan,
-                                  size: 25,
                                 ),
                               ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          name,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: TivaColors.text,
-                            fontSize: 11,
+                            )
+                          : isImage && imagePath != null
+                              ? Image.file(
+                                  File(imagePath),
+                                  fit: BoxFit.cover,
+                                  cacheWidth: 132,
+                                  cacheHeight: 132,
+                                  errorBuilder: (_, __, ___) => Container(
+                                    color: TivaColors.cyan.withValues(alpha: .10),
+                                    child: const Icon(
+                                      Icons.broken_image_outlined,
+                                      color: TivaColors.cyan,
+                                    ),
+                                  ),
+                                )
+                              : Container(
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF202020),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: TivaColors.cyan.withValues(alpha: .25),
+                                ),
+                              ),
+                              child: Icon(
+                                previewIcon,
+                                color: TivaColors.cyan,
+                                size: 26,
+                              ),
+                            ),
+                    ),
+                  ),
+                  Positioned(
+                    right: -5,
+                    top: -5,
+                    child: Material(
+                      color: Colors.black.withValues(alpha: .85),
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: () => _removeAttachment(index),
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.close_rounded,
+                            size: 14,
+                            color: Colors.white,
                           ),
                         ),
                       ),
-                      IconButton(
-                        tooltip: 'Remove $name',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => _removeAttachment(index),
-                        icon: const Icon(
-                          Icons.close_rounded,
-                          size: 18,
-                          color: TivaColors.muted,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 5),
-          const Text(
-            'JPEG, PNG or WebP images up to 5 MB each can be analysed. Other file contents are not sent to TIVA yet.',
-            style: TextStyle(color: TivaColors.muted, fontSize: 10),
-          ),
-        ],
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -2286,9 +2626,7 @@ class ChatScreenState extends State<ChatScreen> {
             decoration: BoxDecoration(
               color: TivaColors.cyan.withValues(alpha: .08),
               borderRadius: BorderRadius.circular(13),
-              border: Border.all(
-                color: TivaColors.cyan.withValues(alpha: .25),
-              ),
+              border: Border.all(color: TivaColors.cyan.withValues(alpha: .25)),
             ),
             child: Row(
               children: [
@@ -2407,14 +2745,6 @@ class ChatScreenState extends State<ChatScreen> {
                 Row(
                   children: [
                     const Spacer(),
-                    IconButton(
-                      tooltip: 'Generate image',
-                      onPressed: sending ? null : generateImage,
-                      icon: const Icon(
-                        Icons.image_outlined,
-                        color: TivaColors.mint,
-                      ),
-                    ),
                     IconButton(
                       tooltip: listening ? 'Stop listening' : 'Voice input',
                       onPressed: sending ? null : toggleListening,
@@ -2652,7 +2982,27 @@ class _Bubble extends StatelessWidget {
   ) {
     final path = attachment['path'];
     final extension = (attachment['extension'] ?? '').toLowerCase();
-    const imageExtensions = {'jpg', 'jpeg', 'png', 'webp'};
+    const imageExtensions = {
+      'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'
+    };
+
+    final attachmentIcon = {
+      'mp4': Icons.movie_outlined,
+      'mov': Icons.movie_outlined,
+      'mkv': Icons.movie_outlined,
+      'webm': Icons.movie_outlined,
+      'avi': Icons.movie_outlined,
+      'pdf': Icons.picture_as_pdf_outlined,
+      'doc': Icons.description_outlined,
+      'docx': Icons.description_outlined,
+      'txt': Icons.description_outlined,
+      'rtf': Icons.description_outlined,
+      'xls': Icons.table_chart_outlined,
+      'xlsx': Icons.table_chart_outlined,
+      'csv': Icons.table_chart_outlined,
+      'ppt': Icons.slideshow_outlined,
+      'pptx': Icons.slideshow_outlined,
+    }[extension] ?? Icons.insert_drive_file_outlined;
 
     if (path != null &&
         path.isNotEmpty &&
@@ -2691,8 +3041,8 @@ class _Bubble extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(
-            Icons.insert_drive_file_outlined,
+          Icon(
+            attachmentIcon,
             size: 14,
             color: TivaColors.cyan,
           ),
@@ -2905,7 +3255,6 @@ class _Bubble extends StatelessWidget {
   }
 }
 
-
 class _ThinkingIndicator extends StatefulWidget {
   const _ThinkingIndicator();
 
@@ -2930,12 +3279,7 @@ class _ThinkingIndicatorState extends State<_ThinkingIndicator>
     _scale = Tween<double>(
       begin: 0.82,
       end: 1.12,
-    ).animate(
-      CurvedAnimation(
-        parent: _controller,
-        curve: Curves.easeInOut,
-      ),
-    );
+    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut));
   }
 
   @override
