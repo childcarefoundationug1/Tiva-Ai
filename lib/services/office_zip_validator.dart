@@ -44,11 +44,7 @@ class OfficeZipValidator {
     var count = 0;
     var totalUncompressed = 0;
 
-    for (final header in directory.headers(
-      input,
-      verify: true,
-      files: false,
-    )) {
+    for (final header in directory.headers(input, verify: true, files: false)) {
       count++;
 
       if (count > maxEntries) {
@@ -72,13 +68,11 @@ class OfficeZipValidator {
       }
 
       // Only STORE and DEFLATE are supported by this extraction pipeline.
-      if (header.compressionMethod != 0 &&
-          header.compressionMethod != 8) {
+      if (header.compressionMethod != 0 && header.compressionMethod != 8) {
         _reject('This Office document uses an unsupported compression method.');
       }
 
-      if (header.compressionMethod == 0 &&
-          compressed != uncompressed) {
+      if (header.compressionMethod == 0 && compressed != uncompressed) {
         _reject('An uncompressed Office document component has invalid sizes.');
       }
 
@@ -105,15 +99,9 @@ class OfficeZipValidator {
 
       final path = header.filename;
       final pathParts = path.split('/');
-      final hasEmptyInternalComponent = pathParts
-          .asMap()
-          .entries
-          .any(
-            (entry) =>
-                entry.value.isEmpty &&
-                entry.key != pathParts.length - 1,
-          );
-
+      final hasEmptyInternalComponent = pathParts.asMap().entries.any(
+        (entry) => entry.value.isEmpty && entry.key != pathParts.length - 1,
+      );
 
       if (path.isEmpty ||
           hasEmptyInternalComponent ||
@@ -122,9 +110,7 @@ class OfficeZipValidator {
           path.contains('\u0000') ||
           path.contains(':') ||
           path.startsWith('/') ||
-          path.split('/').any(
-            (part) => part == '.' || part == '..',
-          )) {
+          path.split('/').any((part) => part == '.' || part == '..')) {
         _reject('This Office document contains an unsafe internal file path.');
       }
 
@@ -140,9 +126,10 @@ class OfficeZipValidator {
 
       final localOffset = header.localHeaderOffset;
 
-      if (localOffset < 0 ||
-          localOffset > directory.centralDirectoryOffset) {
-        _reject('This Office document contains an invalid internal file offset.');
+      if (localOffset < 0 || localOffset > directory.centralDirectoryOffset) {
+        _reject(
+          'This Office document contains an invalid internal file offset.',
+        );
       }
 
       final regionEnd = _validateLocalHeader(
@@ -157,12 +144,7 @@ class OfficeZipValidator {
         expectedUncompressed: uncompressed,
       );
 
-      regions.add(
-        _LocalRegion(
-          start: localOffset,
-          end: regionEnd,
-        ),
-      );
+      regions.add(_LocalRegion(start: localOffset, end: regionEnd));
     }
 
     if (count == 0 || count != directory.totalCentralDirectoryEntries) {
@@ -184,8 +166,7 @@ class OfficeZipValidator {
         _reject('An Office document component overlaps its ZIP directory.');
       }
 
-      if (i + 1 < regions.length &&
-          current.end > regions[i + 1].start) {
+      if (i + 1 < regions.length && current.end > regions[i + 1].start) {
         _reject('Office document components overlap inside the ZIP archive.');
       }
     }
@@ -232,10 +213,7 @@ class OfficeZipValidator {
       variableStart + nameLength,
     );
 
-    final localName = utf8.decode(
-      localNameBytes,
-      allowMalformed: false,
-    );
+    final localName = utf8.decode(localNameBytes, allowMalformed: false);
 
     if (localName != expectedName ||
         localNameBytes.any((byte) => byte > 0x7f)) {
@@ -279,14 +257,18 @@ class OfficeZipValidator {
       if (localCrc != expectedCrc ||
           resolvedCompressed != expectedCompressed ||
           resolvedUncompressed != expectedUncompressed) {
-        _reject('Local ZIP sizes or checksum do not match the central directory.');
+        _reject(
+          'Local ZIP sizes or checksum do not match the central directory.',
+        );
       }
     }
 
     final dataStart = extraStart + extraLength;
 
     if (expectedCompressed > centralOffset - dataStart) {
-      _reject('An Office document component is truncated or overlaps its directory.');
+      _reject(
+        'An Office document component is truncated or overlaps its directory.',
+      );
     }
 
     final dataEnd = dataStart + expectedCompressed;
@@ -296,8 +278,7 @@ class OfficeZipValidator {
     }
 
     final usesZip64Descriptor =
-        localCompressed == 0xffffffff ||
-        localUncompressed == 0xffffffff;
+        localCompressed == 0xffffffff || localUncompressed == 0xffffffff;
     final descriptorLength = usesZip64Descriptor ? 20 : 12;
 
     _requireRange(bytes, dataEnd, descriptorLength, centralOffset);
@@ -427,28 +408,19 @@ class OfficeZipValidator {
       return null;
     }
 
-    return _LocalZip64(
-      uncompressed: uncompressed,
-      compressed: compressed,
-    );
+    return _LocalZip64(uncompressed: uncompressed, compressed: compressed);
   }
 
   static bool _validDeferredValue(int local, int expected) =>
       local == 0 || local == expected;
 
-  static bool _validDeferredSize(
-    int local,
-    int expected,
-    int? zip64Value,
-  ) {
+  static bool _validDeferredSize(int local, int expected, int? zip64Value) {
     if (local == 0 || local == expected) {
       return true;
     }
 
     if (local == 0xffffffff) {
-      return zip64Value == null ||
-          zip64Value == 0 ||
-          zip64Value == expected;
+      return zip64Value == null || zip64Value == 0 || zip64Value == expected;
     }
 
     return false;
@@ -475,20 +447,14 @@ class OfficeZipValidator {
 }
 
 class _LocalZip64 {
-  const _LocalZip64({
-    this.uncompressed,
-    this.compressed,
-  });
+  const _LocalZip64({this.uncompressed, this.compressed});
 
   final int? uncompressed;
   final int? compressed;
 }
 
 class _LocalRegion {
-  const _LocalRegion({
-    required this.start,
-    required this.end,
-  });
+  const _LocalRegion({required this.start, required this.end});
 
   final int start;
   final int end;

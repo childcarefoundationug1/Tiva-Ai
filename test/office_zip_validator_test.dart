@@ -15,10 +15,7 @@ void main() {
         'word/document.xml': '<document><body>Hello TIVA</body></document>',
       });
 
-      expect(
-        () => OfficeZipValidator.validate(bytes),
-        returnsNormally,
-      );
+      expect(() => OfficeZipValidator.validate(bytes), returnsNormally);
     });
 
     test('accepts a valid archive containing multiple files', () {
@@ -28,10 +25,7 @@ void main() {
         'xl/sharedStrings.xml': '<sst/>',
       });
 
-      expect(
-        () => OfficeZipValidator.validate(bytes),
-        returnsNormally,
-      );
+      expect(() => OfficeZipValidator.validate(bytes), returnsNormally);
     });
 
     test('accepts a streamed ZIP entry with a data descriptor', () {
@@ -41,10 +35,7 @@ void main() {
 
       final archive = Archive()
         ..add(
-          ArchiveFile.stream(
-            'word/document.xml',
-            InputMemoryStream(payload),
-          ),
+          ArchiveFile.stream('word/document.xml', InputMemoryStream(payload)),
         );
 
       final bytes = ZipEncoder(streamed: true).encodeBytes(archive);
@@ -55,10 +46,7 @@ void main() {
 
       expect(localFlags & 0x0008, isNot(0));
       expect(centralFlags & 0x0008, isNot(0));
-      expect(
-        () => OfficeZipValidator.validate(bytes),
-        returnsNormally,
-      );
+      expect(() => OfficeZipValidator.validate(bytes), returnsNormally);
     });
 
     test('rejects a streamed ZIP entry with a corrupted descriptor CRC', () {
@@ -68,10 +56,7 @@ void main() {
 
       final archive = Archive()
         ..add(
-          ArchiveFile.stream(
-            'word/document.xml',
-            InputMemoryStream(payload),
-          ),
+          ArchiveFile.stream('word/document.xml', InputMemoryStream(payload)),
         );
 
       final bytes = ZipEncoder(streamed: true).encodeBytes(archive);
@@ -90,10 +75,7 @@ void main() {
 
       final archive = Archive()
         ..add(
-          ArchiveFile.stream(
-            'word/document.xml',
-            InputMemoryStream(payload),
-          ),
+          ArchiveFile.stream('word/document.xml', InputMemoryStream(payload)),
         );
 
       final bytes = ZipEncoder(streamed: true).encodeBytes(archive);
@@ -112,10 +94,7 @@ void main() {
 
       final archive = Archive()
         ..add(
-          ArchiveFile.stream(
-            'word/document.xml',
-            InputMemoryStream(payload),
-          ),
+          ArchiveFile.stream('word/document.xml', InputMemoryStream(payload)),
         );
 
       final bytes = ZipEncoder(streamed: true).encodeBytes(archive);
@@ -134,10 +113,7 @@ void main() {
 
       final archive = Archive()
         ..add(
-          ArchiveFile.stream(
-            'word/document.xml',
-            InputMemoryStream(payload),
-          ),
+          ArchiveFile.stream('word/document.xml', InputMemoryStream(payload)),
         );
 
       final bytes = ZipEncoder(streamed: true).encodeBytes(archive);
@@ -156,19 +132,13 @@ void main() {
 
       final archive = Archive()
         ..add(
-          ArchiveFile.stream(
-            'word/document.xml',
-            InputMemoryStream(payload),
-          ),
+          ArchiveFile.stream('word/document.xml', InputMemoryStream(payload)),
         );
 
       final streamedBytes = ZipEncoder(streamed: true).encodeBytes(archive);
       final bytes = _insertEmptyZip64Extra(streamedBytes);
 
-      expect(
-        () => OfficeZipValidator.validate(bytes),
-        returnsNormally,
-      );
+      expect(() => OfficeZipValidator.validate(bytes), returnsNormally);
     });
 
     test('accepts an unsigned ZIP data descriptor', () {
@@ -178,19 +148,13 @@ void main() {
 
       final archive = Archive()
         ..add(
-          ArchiveFile.stream(
-            'word/document.xml',
-            InputMemoryStream(payload),
-          ),
+          ArchiveFile.stream('word/document.xml', InputMemoryStream(payload)),
         );
 
       final signedBytes = ZipEncoder(streamed: true).encodeBytes(archive);
       final bytes = _removeDescriptorSignature(signedBytes);
 
-      expect(
-        () => OfficeZipValidator.validate(bytes),
-        returnsNormally,
-      );
+      expect(() => OfficeZipValidator.validate(bytes), returnsNormally);
     });
 
     test('rejects empty input', () {
@@ -202,17 +166,13 @@ void main() {
 
     test('rejects input exceeding 2 MB', () {
       expect(
-        () => OfficeZipValidator.validate(
-          Uint8List(2 * 1024 * 1024 + 1),
-        ),
+        () => OfficeZipValidator.validate(Uint8List(2 * 1024 * 1024 + 1)),
         throwsA(isA<AttachmentAnalysisException>()),
       );
     });
 
     test('rejects damaged local ZIP signatures', () {
-      final bytes = _createZip({
-        'word/document.xml': '<document/>',
-      });
+      final bytes = _createZip({'word/document.xml': '<document/>'});
 
       bytes[0] = 0;
 
@@ -223,9 +183,7 @@ void main() {
     });
 
     test('rejects encrypted ZIP entries', () {
-      final bytes = _createZip({
-        'word/document.xml': '<document/>',
-      });
+      final bytes = _createZip({'word/document.xml': '<document/>'});
 
       final centralOffset = _findSignature(bytes, 0x02014b50);
 
@@ -239,9 +197,7 @@ void main() {
     });
 
     test('rejects directory traversal paths', () {
-      final bytes = _createZip({
-        '../outside.txt': 'unsafe',
-      });
+      final bytes = _createZip({'../outside.txt': 'unsafe'});
 
       expect(
         () => OfficeZipValidator.validate(bytes),
@@ -250,9 +206,7 @@ void main() {
     });
 
     test('rejects absolute internal paths', () {
-      final bytes = _createZip({
-        '/outside.txt': 'unsafe',
-      });
+      final bytes = _createZip({'/outside.txt': 'unsafe'});
 
       expect(
         () => OfficeZipValidator.validate(bytes),
@@ -261,9 +215,7 @@ void main() {
     });
 
     test('rejects repeated internal path separators', () {
-      final bytes = _createZip({
-        'word//document.xml': '<document/>',
-      });
+      final bytes = _createZip({'word//document.xml': '<document/>'});
 
       expect(
         () => OfficeZipValidator.validate(bytes),
@@ -296,9 +248,7 @@ void main() {
     });
 
     test('rejects local and central filename mismatches', () {
-      final bytes = _createZip({
-        'word/document.xml': '<document/>',
-      });
+      final bytes = _createZip({'word/document.xml': '<document/>'});
 
       final nameLength = bytes[26] | (bytes[27] << 8);
       final nameStart = 30;
@@ -338,8 +288,7 @@ Uint8List _corruptDescriptorCrc(Uint8List source) {
       (bytes[centralOffset + 22] << 16) |
       (bytes[centralOffset + 23] << 24);
 
-  final descriptorOffset =
-      30 + nameLength + extraLength + compressedSize;
+  final descriptorOffset = 30 + nameLength + extraLength + compressedSize;
 
   const signature = 0x08074b50;
   final actualSignature =
@@ -390,23 +339,14 @@ Uint8List _truncateSignedDescriptor(Uint8List source) {
   final result = Uint8List(source.length - removedBytes);
 
   result.setRange(0, removalStart, source);
-  result.setRange(
-    removalStart,
-    result.length,
-    source,
-    removalEnd,
-  );
+  result.setRange(removalStart, result.length, source, removalEnd);
 
   // Keep the EOCD central-directory offset consistent with the removal.
   final eocd = _findSignature(result, 0x06054b50);
   final data = ByteData.sublistView(result);
   final oldCentralOffset = data.getUint32(eocd + 16, Endian.little);
 
-  data.setUint32(
-    eocd + 16,
-    oldCentralOffset - removedBytes,
-    Endian.little,
-  );
+  data.setUint32(eocd + 16, oldCentralOffset - removedBytes, Endian.little);
 
   return result;
 }
@@ -423,8 +363,7 @@ int _signedDescriptorOffset(Uint8List bytes) {
       (bytes[centralOffset + 22] << 16) |
       (bytes[centralOffset + 23] << 24);
 
-  final offset =
-      30 + localNameLength + localExtraLength + compressedSize;
+  final offset = 30 + localNameLength + localExtraLength + compressedSize;
 
   final signature =
       bytes[offset] |
@@ -453,12 +392,7 @@ Uint8List _insertEmptyZip64Extra(Uint8List source) {
 
   result.setRange(0, insertionOffset, bytes);
   result.setRange(insertionOffset, insertionOffset + 4, zip64Extra);
-  result.setRange(
-    insertionOffset + 4,
-    result.length,
-    bytes,
-    insertionOffset,
-  );
+  result.setRange(insertionOffset + 4, result.length, bytes, insertionOffset);
 
   final resultData = ByteData.sublistView(result);
   resultData.setUint16(28, localExtraLength + 4, Endian.little);
@@ -466,11 +400,7 @@ Uint8List _insertEmptyZip64Extra(Uint8List source) {
   final eocd = _findSignature(result, 0x06054b50);
   final oldCentralOffset = resultData.getUint32(eocd + 16, Endian.little);
 
-  resultData.setUint32(
-    eocd + 16,
-    oldCentralOffset + 4,
-    Endian.little,
-  );
+  resultData.setUint32(eocd + 16, oldCentralOffset + 4, Endian.little);
 
   return result;
 }
@@ -504,29 +434,21 @@ Uint8List _removeDescriptorSignature(Uint8List source) {
   final result = Uint8List(bytes.length - 4);
 
   result.setRange(0, descriptorOffset, bytes);
-  result.setRange(
-    descriptorOffset,
-    result.length,
-    bytes,
-    descriptorOffset + 4,
-  );
+  result.setRange(descriptorOffset, result.length, bytes, descriptorOffset + 4);
 
   final eocd = _findSignature(result, 0x06054b50);
   final data = ByteData.sublistView(result);
   final oldCentralOffset = data.getUint32(eocd + 16, Endian.little);
 
-  data.setUint32(
-    eocd + 16,
-    oldCentralOffset - 4,
-    Endian.little,
-  );
+  data.setUint32(eocd + 16, oldCentralOffset - 4, Endian.little);
 
   return result;
 }
 
 int _findSignature(Uint8List bytes, int signature) {
   for (var i = 0; i <= bytes.length - 4; i++) {
-    final value = bytes[i] |
+    final value =
+        bytes[i] |
         (bytes[i + 1] << 8) |
         (bytes[i + 2] << 16) |
         (bytes[i + 3] << 24);
