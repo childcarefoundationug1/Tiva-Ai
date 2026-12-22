@@ -187,20 +187,54 @@ export function createAgentOrchestrator({
           }
 
           const researchMode = researchSources.length > 0;
+          let streamedCharacters = 0;
 
-          answer = await streamFinalAnswer({
-            runModel: streamModel,
-            model,
-            messages: conversation,
-            systemPrompt,
-            maxTokens,
-            researchMode,
-            onText: chunk => {
-              if (!researchMode) {
-                onText(chunk);
+          try {
+            answer = await streamFinalAnswer({
+              runModel: streamModel,
+              model,
+              messages: conversation,
+              systemPrompt,
+              maxTokens,
+              researchMode,
+              onText: chunk => {
+                streamedCharacters += chunk.length;
+
+                if (!researchMode) {
+                  onText(chunk);
+                }
+              }
+            });
+          } catch (error) {
+            console.error(
+              "TIVA final-answer streaming failed:",
+              error?.name || "Error",
+              String(error?.message || error).slice(0, 1000)
+            );
+
+            if (streamedCharacters > 0) {
+              throw error;
+            }
+
+            if (
+              typeof plan.answer !== "string" ||
+              !plan.answer.trim()
+            ) {
+              throw error;
+            }
+
+            console.warn(
+              "TIVA recovered using the existing planner answer."
+            );
+
+            answer = plan.answer;
+
+            if (!researchMode) {
+              for (let index = 0; index < answer.length; index += 120) {
+                onText(answer.slice(index, index + 120));
               }
             }
-          });
+          }
         }
 
         const citationCheck = verifyResearchCitations(

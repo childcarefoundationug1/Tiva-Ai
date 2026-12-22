@@ -23,7 +23,15 @@ function extractContent(event) {
   }
 
   if (event.error) {
-    throw new Error("The streaming model reported an inference error.");
+    const detail = typeof event.error === "string"
+      ? event.error
+      : JSON.stringify(event.error);
+
+    throw new Error(
+      `Workers AI streaming inference failed: ${
+        String(detail || "Unspecified provider error").slice(0, 1000)
+      }`
+    );
   }
 
   const choice = event.choices?.[0];

@@ -229,10 +229,21 @@ export async function requestAgentPlan({
 
   // Provider/network failures propagate immediately. Only malformed model
   // output receives one controlled formatting retry.
-  const firstResult = await runModel(model, {
-    ...options,
-    messages: requestMessages
-  });
+  let firstResult;
+
+  try {
+    firstResult = await runModel(model, {
+      ...options,
+      messages: requestMessages
+    });
+  } catch (error) {
+    throw new Error(
+      `Workers AI initial planning request failed: ${
+        String(error?.message || error).slice(0, 1000)
+      }`,
+      { cause: error }
+    );
+  }
 
   try {
     return parsePlannerResponse(
@@ -255,10 +266,21 @@ export async function requestAgentPlan({
       }
     ];
 
-    const retryResult = await runModel(model, {
-      ...options,
-      messages: retryMessages
-    });
+    let retryResult;
+
+    try {
+      retryResult = await runModel(model, {
+        ...options,
+        messages: retryMessages
+      });
+    } catch (error) {
+      throw new Error(
+        `Workers AI planning-format retry failed: ${
+          String(error?.message || error).slice(0, 1000)
+        }`,
+        { cause: error }
+      );
+    }
 
     // Strict validation remains in force on the retry.
     return parsePlannerResponse(

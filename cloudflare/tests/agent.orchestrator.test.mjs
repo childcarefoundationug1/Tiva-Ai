@@ -534,3 +534,60 @@ test("Orchestrator does not treat ordinary tool output as research evidence", as
   assert.deepEqual(result.sources, []);
   assert.deepEqual(result.citations, []);
 });
+
+
+test("Orchestrator falls back to planner answer when streaming fails before output", async () => {
+  const received = [];
+
+  const agent = createAgentOrchestrator({
+    runModel: createModel([
+      { type: "final", answer: "The planner answer is available." }
+    ]),
+    streamModel: async () => {
+      throw new Error("Simulated streaming provider failure.");
+    },
+    model: "test-model"
+  });
+
+  const result = await agent.run({
+    messages: userMessages,
+    onText: chunk => received.push(chunk)
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(result.answer, "The planner answer is available.");
+  assert.equal(received.join(""), result.answer);
+});
+
+test("Orchestrator does not duplicate a partial streamed answer after failure", async () => {
+  const received = [];
+
+  const agent = createAgentOrchestrator({
+    runModel: createModel([
+      { type: "final", answer: "Planner answer must not be appended." }
+    ]),
+    streamModel: async (_model, _options) => {
+      return new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode(
+              'data: {"choices":[{"delta":{"content":"Partial answer"}}]}\n\n'
+            )
+          );
+          setTimeout(() => controller.error(new Error("Simulated interruption.")), 0);
+        }
+      });
+    },
+    model: "test-model"
+  });
+
+  await assert.rejects(
+    agent.run({
+      messages: userMessages,
+      onText: chunk => received.push(chunk)
+    }),
+    /Simulated interruption/
+  );
+
+  assert.equal(received.join(""), "Partial answer");
+});
