@@ -996,15 +996,6 @@ class _VoiceScreenState extends State<VoiceScreen>
     if (mounted) setState(() => state = VoiceState.idle);
   }
 
-  Future<void> _sendLiveDraft() async {
-    final message = draftController.text.trim();
-    if (message.isEmpty || busy || !liveConversation) return;
-
-    if (!mounted || !liveConversation) return;
-    await processMessage(message, liveTurn: true);
-  }
-
-
   @override
   Widget build(BuildContext context) {
     final isListening = state == VoiceState.listening;
@@ -1357,87 +1348,4 @@ class _VoiceScreenState extends State<VoiceScreen>
     );
   }
 
-  Widget _buildLiveCaption({
-    required bool isListening,
-    required bool isSpeaking,
-    required bool isThinking,
-  }) {
-    if (isThinking) {
-      return const SizedBox.shrink();
-    }
-
-    final caption = isListening
-        ? transcript.trim()
-        : isSpeaking
-        ? reply.trim()
-        : '';
-
-    if (caption.isEmpty) {
-      return Text(
-        isListening
-            ? 'Speak naturally. I’m listening.'
-            : isSpeaking
-            ? ' '
-            : 'Start speaking whenever you’re ready.',
-        key: const ValueKey('voice-caption-empty'),
-        textAlign: TextAlign.center,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(
-          color: TivaColors.muted,
-          fontSize: 13,
-          height: 1.5,
-        ),
-      );
-    }
-
-    return Text(
-      caption,
-      key: ValueKey(caption),
-      textAlign: TextAlign.center,
-      maxLines: 3,
-      overflow: TextOverflow.ellipsis,
-      style: const TextStyle(
-        color: TivaColors.muted,
-        fontSize: 14,
-        height: 1.5,
-      ),
-    );
-  }
-
-  Widget _buildRoundVoiceControl({
-    required IconData icon,
-    required String label,
-    required Color background,
-    required Color foreground,
-    required VoidCallback onTap,
-  }) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Material(
-          color: background,
-          shape: const CircleBorder(),
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: onTap,
-            child: SizedBox(
-              width: 66,
-              height: 66,
-              child: Icon(icon, color: foreground, size: 26),
-            ),
-          ),
-        ),
-        const SizedBox(height: 9),
-        Text(
-          label,
-          style: const TextStyle(
-            color: TivaColors.muted,
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ],
-    );
-  }
 }
