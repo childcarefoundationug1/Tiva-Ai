@@ -19,7 +19,7 @@ class DeveloperService {
 
     if (base.isEmpty) {
       throw DeveloperServiceException(
-        'TIVA\'s cloud connection isn't configured yet. Please contact support.',
+        "TIVA's cloud connection isn't configured yet. Please contact support.",
       );
     }
 
@@ -27,7 +27,7 @@ class DeveloperService {
 
     if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
       throw DeveloperServiceException(
-        'TIVA couldn't establish a secure cloud connection. Please try again later.',
+        "TIVA couldn't establish a secure cloud connection. Please try again later.",
       );
     }
 
