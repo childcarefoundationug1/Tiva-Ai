@@ -54,7 +54,7 @@ class AiService {
 
     if (token == null || token.isEmpty) {
       throw AiServiceException(
-        'Could not obtain your Firebase authentication token.',
+        'TIVA couldn't verify your sign-in. Please sign in again and try again.',
         showOriginalMessage: true,
       );
     }
@@ -70,12 +70,39 @@ class AiService {
       final decoded = jsonDecode(body);
 
       if (decoded is Map) {
-        if (decoded['error'] is String) {
-          return decoded['error'] as String;
+        final code = decoded['code']?.toString().toUpperCase();
+
+        switch (code) {
+          case 'AI_DAILY_LIMIT_REACHED':
+            return "TIVA has reached today's AI usage limit. Please try again a little later. 💚";
+          case 'UNAUTHENTICATED':
+          case 'AUTHENTICATION_REQUIRED':
+            return 'Please sign in again to continue using TIVA.';
+          case 'RATE_LIMITED':
+          case 'TOO_MANY_REQUESTS':
+            return 'TIVA is receiving too many requests right now. Please wait a moment and try again.';
+          case 'SERVICE_UNAVAILABLE':
+          case 'AI_UNAVAILABLE':
+            return 'TIVA is temporarily unavailable. Please try again shortly.';
         }
 
-        if (decoded['detail'] is String) {
-          return decoded['detail'] as String;
+        final nested = decoded['error'];
+        final nestedCode = nested is Map
+            ? nested['code']?.toString().toUpperCase()
+            : null;
+
+        switch (nestedCode) {
+          case 'AI_DAILY_LIMIT_REACHED':
+            return "TIVA has reached today's AI usage limit. Please try again a little later. 💚";
+          case 'UNAUTHENTICATED':
+          case 'AUTHENTICATION_REQUIRED':
+            return 'Please sign in again to continue using TIVA.';
+          case 'RATE_LIMITED':
+          case 'TOO_MANY_REQUESTS':
+            return 'TIVA is receiving too many requests right now. Please wait a moment and try again.';
+          case 'SERVICE_UNAVAILABLE':
+          case 'AI_UNAVAILABLE':
+            return 'TIVA is temporarily unavailable. Please try again shortly.';
         }
       }
     } catch (_) {}
@@ -182,7 +209,7 @@ class AiService {
       throw AiServiceException(
         _readErrorMessage(
           response.body,
-          'File analysis failed with HTTP ${response.statusCode}.',
+          'TIVA could not analyze that file right now. Please try again.',
         ),
       );
     }
@@ -269,7 +296,7 @@ class AiService {
       throw AiServiceException(
         _readErrorMessage(
           response.body,
-          'Image analysis failed with HTTP ${response.statusCode}.',
+          'TIVA could not analyze that image right now. Please try again.',
         ),
       );
     }
@@ -338,7 +365,7 @@ class AiService {
     if (response.statusCode != 200) {
       final message = _readErrorMessage(
         response.body,
-        'AI service returned HTTP ${response.statusCode}.',
+        'TIVA could not complete your request right now. Please try again.',
       );
 
       throw AiServiceException(message);
@@ -424,7 +451,7 @@ class AiService {
       }
       final message = _readErrorMessage(
         body,
-        'AI streaming service returned HTTP ${response.statusCode}.',
+        'TIVA could not complete your response. Please try again.',
       );
 
       throw AiServiceException(message);
@@ -448,7 +475,10 @@ class AiService {
         if (event is! Map) continue;
 
         if (event['error'] is String) {
-          throw AiServiceException(event['error'] as String);
+          throw AiServiceException(
+            'TIVA could not complete the response. Please try again.',
+            showOriginalMessage: true,
+          );
         }
 
         if (event['text'] is String) {
@@ -582,7 +612,7 @@ class AiService {
       throw AiServiceException(
         _readErrorMessage(
           utf8.decode(response.bodyBytes, allowMalformed: true),
-          'Image generation failed with HTTP ${response.statusCode}.',
+          'TIVA could not generate that image right now. Please try again.',
         ),
       );
     }
@@ -609,7 +639,7 @@ class AiServiceException implements Exception {
   AiServiceException(
     this.message, {
     this.isOffline = false,
-    this.showOriginalMessage = false,
+    this.showOriginalMessage = true,
   });
 
   final String message;

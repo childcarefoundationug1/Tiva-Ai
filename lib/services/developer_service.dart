@@ -19,7 +19,7 @@ class DeveloperService {
 
     if (base.isEmpty) {
       throw DeveloperServiceException(
-        'TIVA Cloud API address has not been configured.',
+        'TIVA\'s cloud connection isn't configured yet. Please contact support.',
       );
     }
 
@@ -27,7 +27,7 @@ class DeveloperService {
 
     if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
       throw DeveloperServiceException(
-        'TIVA Cloud API must use a valid HTTPS address.',
+        'TIVA couldn't establish a secure cloud connection. Please try again later.',
       );
     }
 
@@ -41,7 +41,7 @@ class DeveloperService {
 
       if (response.statusCode != 200) {
         throw DeveloperServiceException(
-          'Cloud health check returned HTTP ${response.statusCode}.',
+          'TIVA\'s cloud service is temporarily unavailable. Please try again shortly.',
         );
       }
 
@@ -49,7 +49,7 @@ class DeveloperService {
 
       if (decoded is! Map<String, dynamic> || decoded['success'] != true) {
         throw DeveloperServiceException(
-          'The Cloudflare Worker returned an invalid health report.',
+          'TIVA received an unexpected response from its cloud service. Please try again.',
         );
       }
 
@@ -107,7 +107,7 @@ class DeveloperService {
       rethrow;
     } catch (error) {
       throw DeveloperServiceException(
-        'Could not retrieve TIVA Cloud health: $error',
+        'TIVA diagnostics could not be loaded. Check your internet connection and try again.',
       );
     }
   }

@@ -45,7 +45,9 @@ class _DeveloperScreenState extends State<DeveloperScreen> {
       if (!mounted) return;
 
       setState(() {
-        _error = error.toString();
+        _error = error is DeveloperServiceException
+            ? error.message
+            : 'TIVA diagnostics could not be loaded. Please try again.';
         _loading = false;
       });
     }

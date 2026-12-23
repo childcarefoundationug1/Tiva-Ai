@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../services/ai_service.dart';
 import '../services/local_store.dart';
@@ -108,7 +110,7 @@ class _VoiceScreenState extends State<VoiceScreen>
     _orbController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1800),
-    )..repeat(reverse: true);
+    )..repeat();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) startLiveConversation();
@@ -275,12 +277,10 @@ class _VoiceScreenState extends State<VoiceScreen>
         break;
 
       case 'microphone.error':
-        final message = event['message'];
         setState(() {
           soundLevel = 0;
-          error = message is String
-              ? message
-              : 'TIVA could not access the Android microphone.';
+          error =
+              'TIVA could not access the microphone. Check microphone permission and try again.';
           state = VoiceState.idle;
         });
         break;
@@ -332,11 +332,9 @@ class _VoiceScreenState extends State<VoiceScreen>
       case 'response.error':
         _liveTurnSubmitted = false;
         _liveSpeechNotified = false;
-        final message = event['message'];
         setState(() {
-          error = message is String
-              ? message
-              : 'TIVA could not complete the response.';
+          error =
+              'TIVA could not complete the response. Please try again.';
           state = liveVoice.isConnected && !_microphoneMuted
               ? VoiceState.listening
               : VoiceState.idle;
@@ -346,11 +344,9 @@ class _VoiceScreenState extends State<VoiceScreen>
 
       case 'error':
       case 'voice.error':
-        final message = event['message'];
         setState(() {
-          error = message is String
-              ? message
-              : 'TIVA Live Voice encountered an error.';
+          error =
+              'TIVA Live Voice encountered a problem. Please reconnect and try again.';
           state = liveVoice.isConnected && !_microphoneMuted
               ? VoiceState.listening
               : VoiceState.idle;
@@ -456,7 +452,7 @@ class _VoiceScreenState extends State<VoiceScreen>
 
         if (stopError != null && mounted) {
           setState(() {
-            error = 'Could not finalize speech recognition: $stopError';
+            error = 'TIVA could not finish capturing your speech. Please try speaking again.';
           });
         }
 
@@ -488,7 +484,7 @@ class _VoiceScreenState extends State<VoiceScreen>
         if (mounted) {
           setState(() {
             transcript = completeMessage;
-            error = 'Could not send your message to TIVA: $e';
+            error = 'TIVA could not send your voice message. Check your connection and try again.';
           });
         }
       } finally {
@@ -686,7 +682,7 @@ class _VoiceScreenState extends State<VoiceScreen>
       } else {
         setState(() {
           state = VoiceState.idle;
-          error = 'Could not start speech recognition: $e';
+          error = 'TIVA could not start speech recognition. Check microphone permission and Android speech services.';
         });
       }
     }
@@ -726,7 +722,7 @@ class _VoiceScreenState extends State<VoiceScreen>
       if (!mounted) return;
 
       setState(() {
-        error = 'Could not connect to TIVA Live Voice: $e';
+        error = 'TIVA Live Voice could not connect. Check your internet connection and try again.';
         state = VoiceState.idle;
       });
     }
@@ -804,7 +800,7 @@ class _VoiceScreenState extends State<VoiceScreen>
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        error = 'Could not change microphone state: $e';
+        error = 'TIVA could not change the microphone setting. Please try again.';
       });
     }
   }
@@ -871,7 +867,7 @@ class _VoiceScreenState extends State<VoiceScreen>
       if (mounted) {
         setState(() {
           state = VoiceState.idle;
-          error = 'Could not start the microphone: $e';
+          error = 'TIVA could not start the microphone. Check microphone permission and try again.';
         });
       }
     }
@@ -969,7 +965,7 @@ class _VoiceScreenState extends State<VoiceScreen>
           error = serviceError != null && !serviceError.showOriginalMessage
               ? null
               : serviceError?.message ??
-                    "Could not complete TIVA's response: $e";
+                    "TIVA could not complete the response. Please try again.";
         });
       }
     } finally {
@@ -1008,185 +1004,102 @@ class _VoiceScreenState extends State<VoiceScreen>
     await processMessage(message, liveTurn: true);
   }
 
+
   @override
   Widget build(BuildContext context) {
     final isListening = state == VoiceState.listening;
     final isSpeaking = state == VoiceState.speaking;
     final isThinking = state == VoiceState.thinking;
+    final active = !_microphoneMuted &&
+        (isListening || isSpeaking || isThinking);
 
     return Scaffold(
-      backgroundColor: TivaColors.background,
+      backgroundColor: Colors.black,
       body: SafeArea(
         child: Column(
           children: [
-            // Minimal Live Voice header.
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 18, 8),
-              child: Row(
-                children: [
-                  IconButton(
-                    tooltip: 'Close Live Voice',
-                    onPressed: () async {
-                      await endLiveConversation();
-                      if (mounted) Navigator.of(context).pop();
-                    },
-                    icon: const Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 30,
-                    ),
-                  ),
-                  const Expanded(
-                    child: Column(
-                      children: [
-                        Text(
-                          'TIVA',
-                          style: TextStyle(
-                            color: TivaColors.text,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.8,
-                          ),
-                        ),
-                        SizedBox(height: 3),
-                        Text(
-                          'VOICE',
-                          style: TextStyle(
-                            color: TivaColors.muted,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 2.2,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 48),
-                ],
+            const Padding(
+              padding: EdgeInsets.only(top: 22),
+              child: Text(
+                'TIVA',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 4,
+                ),
               ),
             ),
-
-            // Central animated voice visual.
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final orbSize = (constraints.maxWidth * 0.68)
-                      .clamp(190.0, 270.0)
+                  final orbSize = (constraints.maxWidth * 0.64)
+                      .clamp(190.0, 250.0)
                       .toDouble();
 
                   return Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Spacer(flex: 2),
                       SizedBox(
                         width: orbSize,
                         height: orbSize,
                         child: _buildVoiceOrb(orbSize),
                       ),
                       const SizedBox(height: 34),
+                      SizedBox(
+                        width: constraints.maxWidth * 0.78,
+                        height: 62,
+                        child: _buildLiveWaveform(active: active),
+                      ),
+                      const SizedBox(height: 22),
                       AnimatedSwitcher(
                         duration: const Duration(milliseconds: 250),
-                        child: isThinking && !_microphoneMuted
-                            ? const SizedBox.shrink(
-                                key: ValueKey('voice-processing-hidden'),
-                              )
-                            : Text(
-                                _microphoneMuted
-                                    ? 'Microphone is off'
-                                    : isListening
-                                    ? 'Listening'
-                                    : isSpeaking
-                                    ? 'TIVA is speaking'
-                                    : 'Ready to talk',
-                                key: ValueKey(
-                                  '$_microphoneMuted-${state.name}',
-                                ),
-                                style: const TextStyle(
-                                  color: TivaColors.text,
-                                  fontSize: 17,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                      ),
-                      const SizedBox(height: 12),
-
-                      // Live captions instead of conversation bubbles.
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 30),
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 200),
-                          child: _buildLiveCaption(
-                            isListening: isListening,
-                            isSpeaking: isSpeaking,
-                            isThinking: isThinking,
+                        child: Text(
+                          _microphoneMuted
+                              ? 'MICROPHONE OFF'
+                              : isListening
+                                  ? 'LISTENING'
+                                  : isSpeaking
+                                      ? 'TIVA IS SPEAKING'
+                                      : isThinking
+                                          ? 'THINKING'
+                                          : 'READY',
+                          key: ValueKey(
+                            '$_microphoneMuted-${state.name}',
+                          ),
+                          style: const TextStyle(
+                            color: Color(0xFFAAAAAA),
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 2.4,
                           ),
                         ),
                       ),
-                      const Spacer(flex: 2),
                     ],
                   );
                 },
               ),
             ),
-
-            // Compact text input remains available.
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: TivaColors.surface,
-                  borderRadius: BorderRadius.circular(28),
-                  border: Border.all(color: TivaColors.muted.withOpacity(0.18)),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: draftController,
-                        minLines: 1,
-                        maxLines: 3,
-                        enabled: !busy,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => _sendLiveDraft(),
-                        decoration: const InputDecoration(
-                          hintText: 'Message TIVA',
-                          border: InputBorder.none,
-                          filled: false,
-                          contentPadding: EdgeInsets.fromLTRB(18, 12, 8, 12),
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Send message',
-                      onPressed: busy ? null : _sendLiveDraft,
-                      icon: const Icon(Icons.arrow_upward_rounded),
-                      color: TivaColors.mint,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            // Main voice controls.
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+              padding: const EdgeInsets.only(bottom: 34),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  _buildRoundVoiceControl(
-                    icon: _microphoneMuted
-                        ? Icons.mic_off_rounded
-                        : Icons.mic_rounded,
-                    label: _microphoneMuted ? 'Unmute' : 'Mute',
-                    background: TivaColors.surface2,
-                    foreground: TivaColors.text,
+                  _buildSvgVoiceControl(
+                    label: _microphoneMuted ? 'UNMUTE' : 'MUTE',
+                    svg: _microphoneMuted
+                        ? '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" fill="none" stroke="#FFFFFF" stroke-width="1.8"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/></svg>'''
+                        : '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" fill="none" stroke="#FFFFFF" stroke-width="1.8"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/><path d="m3 3 18 18" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/></svg>''',
+                    background: const Color(0xFF181818),
+                    foreground: Colors.white,
                     onTap: toggleLiveMicrophone,
                   ),
-                  const SizedBox(width: 54),
-                  _buildRoundVoiceControl(
-                    icon: Icons.call_end_rounded,
-                    label: 'End',
-                    background: TivaColors.pink,
-                    foreground: Colors.black,
+                  const SizedBox(width: 52),
+                  _buildSvgVoiceControl(
+                    label: 'END CALL',
+                    svg: '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 14c5-4 13-4 18 0l-2.5 4a1.5 1.5 0 0 1-2 .5l-2.5-1.5a1.5 1.5 0 0 1-.7-1.4l.2-1.3a15 15 0 0 0-5 0l.2 1.3a1.5 1.5 0 0 1-.7 1.4l-2.5 1.5a1.5 1.5 0 0 1-2-.5L3 14Z" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linejoin="round"/></svg>''',
+                    background: const Color(0xFFFF4058),
+                    foreground: Colors.white,
                     onTap: () async {
                       await endLiveConversation();
                       if (mounted) Navigator.of(context).pop();
@@ -1205,94 +1118,242 @@ class _VoiceScreenState extends State<VoiceScreen>
     return AnimatedBuilder(
       animation: _orbController,
       builder: (context, child) {
-        final level = soundLevel.abs().clamp(0.0, 1.0).toDouble();
-        final pulse =
-            1.0 +
-            (_orbController.value * 0.045) +
-            (state == VoiceState.listening ? level * 0.10 : 0.0);
+        final t = _orbController.value * 2 * math.pi;
 
         return Center(
-          child: Transform.scale(
-            scale: pulse,
-            child: SizedBox(
-              width: size,
-              height: size,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  Container(
-                    width: size,
-                    height: size,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: TivaColors.mint.withOpacity(0.10),
-                        width: 1,
-                      ),
-                    ),
-                  ),
-                  Container(
-                    width: size * 0.84,
-                    height: size * 0.84,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: RadialGradient(
-                        colors: [
-                          TivaColors.mint.withOpacity(0.20),
-                          TivaColors.mint.withOpacity(0.07),
-                          TivaColors.background,
-                        ],
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: TivaColors.mint.withOpacity(
-                            state == VoiceState.idle ? 0.12 : 0.25,
-                          ),
-                          blurRadius: 45 + (_orbController.value * 18),
-                          spreadRadius: 3,
-                        ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    width: size * 0.57,
-                    height: size * 0.57,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: RadialGradient(
-                        center: const Alignment(-0.3, -0.35),
-                        colors: [
-                          const Color(0xFFE0FFF2),
-                          TivaColors.mint,
-                          const Color(0xFF299D78),
-                          const Color(0xFF073D2C),
-                        ],
-                        stops: const [0.0, 0.28, 0.68, 1.0],
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: TivaColors.mint.withOpacity(0.30),
-                          blurRadius: 35,
-                          spreadRadius: 2,
-                        ),
-                      ],
-                    ),
-                    child: Center(
-                      child: Icon(
-                        state == VoiceState.speaking
-                            ? Icons.graphic_eq_rounded
-                            : Icons.waves_rounded,
-                        color: Colors.black.withOpacity(0.75),
-                        size: size * 0.19,
-                      ),
-                    ),
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Container(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.black,
+                border: Border.all(
+                  color: const Color(0xFF292929),
+                  width: 1.2,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF9B43FF).withOpacity(0.18),
+                    blurRadius: 42,
+                    spreadRadius: 2,
                   ),
                 ],
+              ),
+              padding: EdgeInsets.all(size * 0.055),
+              child: ClipOval(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // Deep colour base.
+                    const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: RadialGradient(
+                          colors: [
+                            Color(0xFF251044),
+                            Color(0xFF080516),
+                            Colors.black,
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    // Moving red and magenta colour field.
+                    Align(
+                      alignment: Alignment(
+                        math.sin(t) * 0.55,
+                        math.cos(t * 0.8) * 0.55,
+                      ),
+                      child: _buildRainbowCloud(
+                        size * 0.95,
+                        const [
+                          Color(0xFFFF3158),
+                          Color(0xAAFF3158),
+                          Colors.transparent,
+                        ],
+                      ),
+                    ),
+
+                    // Moving blue and cyan colour field.
+                    Align(
+                      alignment: Alignment(
+                        math.sin(t + 2.1) * 0.55,
+                        math.cos(t * 0.9 + 1.4) * 0.55,
+                      ),
+                      child: _buildRainbowCloud(
+                        size * 0.95,
+                        const [
+                          Color(0xFF28C9FF),
+                          Color(0xAA6655FF),
+                          Colors.transparent,
+                        ],
+                      ),
+                    ),
+
+                    // Moving green and violet colour field.
+                    Align(
+                      alignment: Alignment(
+                        math.cos(t * 0.75 + 2.8) * 0.55,
+                        math.sin(t * 0.85 + 2.0) * 0.55,
+                      ),
+                      child: _buildRainbowCloud(
+                        size * 0.95,
+                        const [
+                          Color(0xFF42F58D),
+                          Color(0xAACF48FF),
+                          Colors.transparent,
+                        ],
+                      ),
+                    ),
+
+                    // Fixed glass-like lighting.
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: RadialGradient(
+                          center: const Alignment(-0.35, -0.4),
+                          radius: 0.9,
+                          colors: [
+                            Colors.white.withOpacity(0.18),
+                            Colors.white.withOpacity(0.025),
+                            Colors.black.withOpacity(0.38),
+                          ],
+                          stops: const [0.0, 0.42, 1.0],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
         );
       },
+    );
+  }
+
+  Widget _buildRainbowCloud(double size, List<Color> colors) {
+    return IgnorePointer(
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: RadialGradient(
+              radius: 0.72,
+              colors: colors,
+              stops: const [0.0, 0.48, 1.0],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLiveWaveform({required bool active}) {
+    return AnimatedBuilder(
+      animation: _orbController,
+      builder: (context, child) {
+        final amplitude = active
+            ? 0.35 + soundLevel.abs().clamp(0.0, 1.0).toDouble()
+            : 0.12;
+
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: List.generate(43, (index) {
+            final position = index / 42;
+            final wave = 0.5 +
+                0.5 * math.sin(
+                  (index * 0.72) + (_orbController.value * 6.283),
+                );
+
+            final envelope = 0.25 +
+                (0.75 *
+                    (1 - (position - 0.5).abs() * 1.65)
+                        .clamp(0.0, 1.0));
+
+            final height = (5 + wave * 43 * envelope * amplitude)
+                .clamp(3.0, 52.0)
+                .toDouble();
+
+            final color = HSVColor.fromAHSV(
+              1.0,
+              285 - (position * 285),
+              0.78,
+              active ? 1.0 : 0.35,
+            ).toColor();
+
+            return Expanded(
+              child: Center(
+                child: Container(
+                  width: 2.5,
+                  height: height,
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(8),
+                    boxShadow: active
+                        ? [
+                            BoxShadow(
+                              color: color.withOpacity(0.35),
+                              blurRadius: 5,
+                            ),
+                          ]
+                        : null,
+                  ),
+                ),
+              ),
+            );
+          }),
+        );
+      },
+    );
+  }
+
+  Widget _buildSvgVoiceControl({
+    required String label,
+    required String svg,
+    required Color background,
+    required Color foreground,
+    required VoidCallback onTap,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Material(
+          color: background,
+          shape: const CircleBorder(),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onTap,
+            child: SizedBox(
+              width: 56,
+              height: 56,
+              child: Center(
+                child: SvgPicture.string(
+                  svg,
+                  width: 22,
+                  height: 22,
+                  colorFilter: ColorFilter.mode(
+                    foreground,
+                    BlendMode.srcIn,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 9),
+        Text(
+          label,
+          style: const TextStyle(
+            color: Color(0xFF999999),
+            fontSize: 9,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1.3,
+          ),
+        ),
+      ],
     );
   }
 

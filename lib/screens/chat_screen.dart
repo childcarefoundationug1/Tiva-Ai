@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../theme/tiva_theme.dart';
 import '../services/ai_service.dart';
@@ -129,6 +130,7 @@ class ChatScreenState extends State<ChatScreen> {
   int? _selectedMessageIndex;
   int? _retryMessageIndex;
   int? _retryAssistantIndex;
+  int? _offlineMessageIndex;
   int? _speakingMessageIndex;
   int _responseSpeechGeneration = 0;
 
@@ -207,6 +209,7 @@ class ChatScreenState extends State<ChatScreen> {
     _selectedMessageIndex = null;
     _retryMessageIndex = null;
     _retryAssistantIndex = null;
+    _offlineMessageIndex = null;
     controller.clear();
     conversationId = item['id'] as String;
     conversationTitle = item['title'] as String? ?? 'New conversation';
@@ -1499,6 +1502,7 @@ class ChatScreenState extends State<ChatScreen> {
       if (!retrying) {
         _retryMessageIndex = null;
         _retryAssistantIndex = null;
+        _offlineMessageIndex = null;
       }
     });
 
@@ -1771,6 +1775,7 @@ class ChatScreenState extends State<ChatScreen> {
 
         _retryMessageIndex = null;
         _retryAssistantIndex = null;
+        _offlineMessageIndex = null;
         error = localWarning;
       });
 
@@ -1805,7 +1810,7 @@ class ChatScreenState extends State<ChatScreen> {
             setState(() {
               error = [
                 error,
-                'TIVA speech failed: $e',
+                'TIVA could not read the response aloud. Please try again.',
               ].whereType<String>().join(' ');
             });
           }
@@ -1828,8 +1833,14 @@ class ChatScreenState extends State<ChatScreen> {
         sending = false;
         _retryMessageIndex = requestMessageIndex;
         _retryAssistantIndex = responseMessageIndex;
+        _offlineMessageIndex = serviceError?.isOffline == true
+            ? requestMessageIndex
+            : null;
 
-        if (serviceError != null && !serviceError.showOriginalMessage) {
+        if (serviceError?.isOffline == true) {
+          error = null;
+        } else if (serviceError != null &&
+            !serviceError.showOriginalMessage) {
           error = null;
         } else {
           final message =
@@ -1934,6 +1945,7 @@ class ChatScreenState extends State<ChatScreen> {
       _selectedMessageIndex = null;
       _retryMessageIndex = null;
       _retryAssistantIndex = null;
+      _offlineMessageIndex = null;
       controller.clear();
       messages.clear();
       _pendingAttachments.clear();
@@ -2396,7 +2408,7 @@ class ChatScreenState extends State<ChatScreen> {
       await voice.speak(TivaSpeechNormalizer.normalize(text));
     } catch (e) {
       if (mounted && _responseSpeechGeneration == generation) {
-        setState(() => error = 'TIVA speech failed: $e');
+        setState(() => error = 'TIVA could not read the response aloud. Please try again.');
       }
     } finally {
       if (mounted &&
@@ -2414,7 +2426,7 @@ class ChatScreenState extends State<ChatScreen> {
           await voice.speak(TivaSpeechNormalizer.normalize(message.content));
         } catch (e) {
           if (mounted) {
-            setState(() => error = 'TIVA speech failed: $e');
+            setState(() => error = 'TIVA could not read the response aloud. Please try again.');
           }
         }
         return;
@@ -2502,6 +2514,62 @@ class ChatScreenState extends State<ChatScreen> {
   void _removeAttachment(int index) {
     if (index < 0 || index >= _pendingAttachments.length) return;
     setState(() => _pendingAttachments.removeAt(index));
+  }
+
+  Widget _buildOfflineRetryNotice(int index) {
+    return Container(
+      margin: const EdgeInsets.only(top: 9, bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      constraints: const BoxConstraints(maxWidth: 310),
+      decoration: BoxDecoration(
+        color: const Color(0xFF101810),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: TivaColors.mint.withValues(alpha: 0.30),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          SvgPicture.asset(
+            'assets/icon/wifi_off.svg',
+            width: 23,
+            height: 23,
+          ),
+          const SizedBox(width: 9),
+          Flexible(
+            child: Text(
+              "You're offline. Check your internet connection.",
+              style: const TextStyle(
+                color: TivaColors.text,
+                fontSize: 11,
+                height: 1.35,
+              ),
+            ),
+          ),
+          const SizedBox(width: 5),
+          TextButton(
+            onPressed: sending
+                ? null
+                : () => send(retryMessageIndex: index),
+            style: TextButton.styleFrom(
+              foregroundColor: TivaColors.mint,
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text(
+              'Retry',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildAttachmentTray() {
@@ -2740,8 +2808,14 @@ class ChatScreenState extends State<ChatScreen> {
                     final message = messages[index];
                     final isUser = message.role == 'user';
 
-                    return _Bubble(
-                      isUser: isUser,
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: isUser
+                          ? CrossAxisAlignment.end
+                          : CrossAxisAlignment.start,
+                      children: [
+                        _Bubble(
+                          isUser: isUser,
                       text: message.content,
                       attachments: message.attachments,
                       imagePath: message.imagePath,
@@ -2784,15 +2858,20 @@ class ChatScreenState extends State<ChatScreen> {
                           ? null
                           : () => _toggleResponseSpeech(index, message.content),
                       isSpeaking: !isUser && _speakingMessageIndex == index,
-                      onCopyCode: isUser
-                          ? null
-                          : (code) => _copyText(code, label: 'Code copied'),
+                          onCopyCode: isUser
+                              ? null
+                              : (code) => _copyText(code, label: 'Code copied'),
+                        ),
+                        if (isUser && _offlineMessageIndex == index)
+                          _buildOfflineRetryNotice(index),
+                      ],
                     );
                   },
                 ),
         ),
 
-        if (_retryMessageIndex != null)
+        if (_retryMessageIndex != null &&
+            _offlineMessageIndex != _retryMessageIndex)
           Container(
             margin: const EdgeInsets.fromLTRB(14, 5, 14, 7),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),

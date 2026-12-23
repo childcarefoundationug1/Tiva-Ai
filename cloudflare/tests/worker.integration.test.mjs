@@ -1714,3 +1714,55 @@ test("TTS endpoint streams Edge TTS MP3 audio progressively using en-US-AriaNeur
   assert.match(sentMessages[1], /en-US-AriaNeural/);
   assert.match(sentMessages[1], /Hello TIVA/);
 });
+
+
+test("Streaming chat reports exhausted Workers AI daily allocation clearly", async () => {
+  const originalError = console.error;
+  console.error = () => {};
+
+  try {
+    const response = await invoke({
+      path: "/v1/chat/stream",
+      aiRun: async () => {
+        throw new Error(
+          "Workers AI initial planning request failed: 4006: you have used up your daily free allocation of 10,000 neurons."
+        );
+      }
+    });
+
+    const data = await response.json();
+
+    assert.equal(response.status, 429);
+    assert.equal(data.success, false);
+    assert.equal(data.code, "AI_DAILY_LIMIT_REACHED");
+    assert.match(data.error, /AI usage limit/i);
+    assert.doesNotMatch(JSON.stringify(data), /10,000 neurons|4006/);
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test("Normal chat reports exhausted Workers AI daily allocation clearly", async () => {
+  const originalError = console.error;
+  console.error = () => {};
+
+  try {
+    const response = await invoke({
+      path: "/v1/chat",
+      aiRun: async () => {
+        throw new Error(
+          "Workers AI initial planning request failed: 4006: you have used up your daily free allocation of 10,000 neurons."
+        );
+      }
+    });
+
+    const data = await response.json();
+
+    assert.equal(response.status, 429);
+    assert.equal(data.success, false);
+    assert.equal(data.code, "AI_DAILY_LIMIT_REACHED");
+    assert.match(data.error, /AI usage limit/i);
+  } finally {
+    console.error = originalError;
+  }
+});

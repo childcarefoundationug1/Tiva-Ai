@@ -465,6 +465,25 @@ async function authenticateRequest(request, env) {
 }
 
 
+function isWorkersAiDailyLimitError(error) {
+  const message = [
+    error?.message,
+    error?.cause?.message,
+    String(error ?? "")
+  ].filter(Boolean).join(" ");
+
+  return /4006\\b[\\s\\S]{0,300}(?:daily free allocation|neurons)|used up.{0,100}daily.{0,100}allocation/i
+    .test(message);
+}
+
+function workersAiDailyLimitResponse() {
+  return jsonResponse({
+    success: false,
+    code: "AI_DAILY_LIMIT_REACHED",
+    error: "TIVA is taking a little break! 💚 We've reached today's AI usage limit. Please try again a little later. Thank you for your patience!"
+  }, 429);
+}
+
 async function agent(request, env) {
   const auth = await authenticateRequest(request, env);
 
@@ -530,6 +549,11 @@ async function agent(request, env) {
       }
     });
   } catch (error) {
+    if (isWorkersAiDailyLimitError(error)) {
+      console.error("TIVA Workers AI daily allocation exhausted.");
+      return workersAiDailyLimitResponse();
+    }
+
     console.error("TIVA agent request failed.");
 
     return jsonResponse({
@@ -1388,6 +1412,14 @@ async function chat(request, env, streaming) {
       }
     });
   } catch (error) {
+    if (isWorkersAiDailyLimitError(error)) {
+      console.error(
+        "TIVA Workers AI daily allocation exhausted:",
+        safeStreamDiagnostic(error)
+      );
+      return workersAiDailyLimitResponse();
+    }
+
     console.error("TIVA streaming request failed before the first token:", safeStreamDiagnostic(error));
 
     return jsonResponse({
