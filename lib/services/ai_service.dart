@@ -54,7 +54,7 @@ class AiService {
 
     if (token == null || token.isEmpty) {
       throw AiServiceException(
-        'TIVA couldn't verify your sign-in. Please sign in again and try again.',
+        "TIVA couldn't verify your sign-in. Please sign in again and try again.",
         showOriginalMessage: true,
       );
     }
