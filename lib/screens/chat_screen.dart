@@ -2632,13 +2632,17 @@ class ChatScreenState extends State<ChatScreen> {
     final additions = <_PickedAttachment>[];
 
     for (final image in images) {
+      final extension = image.name.contains('.')
+          ? image.name.split('.').last
+          : null;
+
       additions.add(
-        _PickedAttachment(
-          file: PlatformFile(
-            name: image.name,
-            size: await image.length(),
-            path: image.path,
-          ),
+        _PickedAttachment.restored(
+          name: image.name,
+          size: await image.length(),
+          extension: extension,
+          previewBytes: null,
+          sourcePath: image.path,
         ),
       );
     }
@@ -2739,7 +2743,7 @@ class ChatScreenState extends State<ChatScreen> {
               'bmp',
             };
             final isImage = imageExtensions.contains(extension);
-            final imagePath = item.file?.path;
+            final imagePath = item.sourcePath;
 
             final previewIcon =
                 {
