@@ -35,15 +35,25 @@ test("SSML escaping protects XML special characters", () => {
   );
 });
 
-test("SSML uses the required TIVA voice", () => {
+test("SSML uses the required TIVA voice and natural statement prosody", () => {
   const ssml = buildSsml("Hello TIVA");
 
-  assert.match(ssml, /voice name="en-US-AriaNeural"/);
-  assert.match(ssml, /Hello TIVA/);
+  assert.equal(
+    ssml,
+    '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">' +
+    '<voice name="en-US-AriaNeural"><prosody rate="-8%" pitch="-1%">Hello TIVA</prosody></voice></speak>',
+  );
   assert.throws(
     () => buildSsml("Hello", "unsupported-voice"),
     /Unsupported TIVA voice/,
   );
+});
+
+test("SSML gives questions and exclamations their approved pitch", () => {
+  assert.match(buildSsml("How are you?"), /pitch="\+3%"/);
+  assert.match(buildSsml("That is wonderful!"), /pitch="\+2%"/);
+  assert.match(buildSsml("Hello & welcome?"), /Hello &amp; welcome\?/);
+  assert.match(buildSsml("Hello & welcome?"), /rate="-8%"/);
 });
 
 test("SSML rejects empty speech", () => {

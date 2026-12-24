@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:audioplayers/audioplayers.dart';
+import 'package:just_audio/just_audio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
@@ -17,7 +17,7 @@ class LiveVoiceService {
     AudioPlayer? player,
   }) : _client = client ?? http.Client(),
        _recorder = recorder ?? AudioRecorder(),
-       _player = player ?? AudioPlayer();
+       _player = player ?? AudioPlayer(useLazyPreparation: false);
 
   static const String _baseUrl = String.fromEnvironment(
     'TIVA_API_BASE_URL',
@@ -38,12 +38,21 @@ class LiveVoiceService {
   StreamSubscription<dynamic>? _socketSubscription;
   StreamSubscription<Uint8List>? _microphoneSubscription;
   StreamSubscription<Duration>? _positionSubscription;
-  StreamSubscription<void>? _playerCompleteSubscription;
   StreamSubscription<PlayerState>? _playerStateSubscription;
-  StreamSubscription<String>? _playerLogSubscription;
+  StreamSubscription<int?>? _currentIndexSubscription;
 
-  final Map<String, BytesBuilder> _audioBuffers = {};
+  final Map<String, _VoiceSentence> _streamingSentences = {};
+  final Map<String, String> _sentenceTexts = {};
+  String? _currentSentenceText;
   final List<_VoiceSentence> _playQueue = [];
+  _VoiceSentence? _activeSentence;
+  final List<_VoiceSentence> _playlistSentences = [];
+  final Set<int> _completedPlaylistIndices = {};
+  int? _lastPlaylistIndex;
+  bool _playlistInitialized = false;
+  bool _playlistAppendInProgress = false;
+  bool _playlistAppendRequested = false;
+  int _playbackGeneration = 0;
   final Map<int, int> _expectedSentences = {};
   final Map<int, int> _playedSentences = {};
 
@@ -56,6 +65,7 @@ class LiveVoiceService {
   bool _muted = false;
   bool _disposed = false;
   bool _playing = false;
+  bool _playerSourceReady = false;
   bool _playbackPaused = false;
   bool _responseActive = false;
   bool _microphoneStarting = false;
@@ -82,6 +92,7 @@ class LiveVoiceService {
   bool get isPlaying => _playing;
   bool get hasActiveResponse => _responseActive;
   bool get isResponsePaused => _playbackPaused;
+  String? get currentSentenceText => _currentSentenceText;
 
   void _emit(String type, [Map<String, dynamic> data = const {}]) {
     if (_disposed || _events.isClosed) return;
@@ -165,31 +176,21 @@ class LiveVoiceService {
       _reportedSocketNotWritable = false;
       _captureClock = Stopwatch()..start();
 
-      await _player.setReleaseMode(ReleaseMode.stop);
-
-      _playerCompleteSubscription ??=
-          _player.onPlayerComplete.listen((_) {
-        _handleSentenceCompleted();
-      });
-
       _positionSubscription ??=
-          _player.onPositionChanged.listen((position) {
+          _player.positionStream.listen((position) {
         _elapsedMs = position.inMilliseconds;
       });
 
       _playerStateSubscription ??=
-          _player.onPlayerStateChanged.listen((state) {
-        debugPrint('TIVA audio player state: ${state.name}');
+          _player.playerStateStream.listen((state) {
+        if (state.processingState == ProcessingState.completed) {
+          _handleSentenceCompleted();
+        }
       });
 
-      _playerLogSubscription ??= _player.onLog.listen(
-        (message) {
-          debugPrint('TIVA native audio log: $message');
-        },
-        onError: (Object error) {
-          debugPrint('TIVA native audio log error: $error');
-        },
-      );
+      _currentIndexSubscription ??=
+          _player.currentIndexStream.listen(_handlePlaylistIndexChanged);
+
     } catch (error) {
       await disconnect();
       rethrow;
@@ -435,6 +436,55 @@ class LiveVoiceService {
 
       if (type == null) return;
 
+      if (type == 'sentence.text') {
+        final responseId = event['responseId'];
+        final sentenceIndex = event['sentenceIndex'];
+        final text = event['text'];
+        if (responseId is int &&
+            sentenceIndex is int &&
+            text is String &&
+            text.trim().isNotEmpty) {
+          final key = '$responseId:$sentenceIndex';
+          final cleanText = text.trim();
+          _sentenceTexts[key] = cleanText;
+
+          var sentence = _streamingSentences[key];
+          if (sentence == null) {
+            sentence = _VoiceSentence(
+              responseId: responseId,
+              sentenceIndex: sentenceIndex,
+              audioSource: _LiveVoiceAudioSource(),
+              text: cleanText,
+            );
+
+            _streamingSentences[key] = sentence;
+            _playQueue.add(sentence);
+            _playQueue.sort((a, b) {
+              final responseOrder = a.responseId.compareTo(b.responseId);
+              if (responseOrder != 0) return responseOrder;
+              return a.sentenceIndex.compareTo(b.sentenceIndex);
+            });
+          } else {
+            sentence.text = cleanText;
+          }
+
+          for (final queued in _playQueue) {
+            if (queued.responseId == responseId &&
+                queued.sentenceIndex == sentenceIndex) {
+              queued.text = cleanText;
+            }
+          }
+
+          final active = _activeSentence;
+          if (active != null &&
+              active.responseId == responseId &&
+              active.sentenceIndex == sentenceIndex) {
+            active.text = cleanText;
+            _currentSentenceText = cleanText;
+          }
+        }
+      }
+
       if (type == 'response.started') {
         final id = event['responseId'];
         if (id is int) {
@@ -509,114 +559,333 @@ class LiveVoiceService {
     final sentenceIndex = view.getUint16(6, Endian.big);
     final chunkSeq = view.getUint32(8, Endian.big);
     final flags = view.getUint8(12);
-
     final payload = bytes.sublist(_downlinkHeaderBytes);
+    final sentenceFinal = (flags & 1) != 0;
+    final key = '$responseId:$sentenceIndex';
 
     debugPrint(
       'TIVA DOWNLINK: response=$responseId sentence=$sentenceIndex '
       'chunk=$chunkSeq flags=$flags frameBytes=${bytes.length} '
       'payloadBytes=${payload.length}',
     );
-    final key = '$responseId:$sentenceIndex';
 
-    final buffer = _audioBuffers.putIfAbsent(
-      key,
-      () => BytesBuilder(copy: false),
-    );
+    var sentence = _streamingSentences[key];
 
-    buffer.add(payload);
+    if (payload.isNotEmpty) {
+      if (sentence == null) {
+        sentence = _VoiceSentence(
+          responseId: responseId,
+          sentenceIndex: sentenceIndex,
+          audioSource: _LiveVoiceAudioSource(),
+          text: _sentenceTexts[key] ?? '',
+        );
 
-    final sentenceFinal = (flags & 1) != 0;
+        _streamingSentences[key] = sentence;
+        _playQueue.add(sentence);
+        _playQueue.sort((a, b) {
+          final responseOrder = a.responseId.compareTo(b.responseId);
+          if (responseOrder != 0) return responseOrder;
+          return a.sentenceIndex.compareTo(b.sentenceIndex);
+        });
+      }
 
-    if (!sentenceFinal) return;
+      if (!sentence.audioReceivedEventEmitted) {
+        sentence.audioReceivedEventEmitted = true;
+        _emit('audio.received', {
+          'responseId': responseId,
+          'sentenceIndex': sentenceIndex,
+        });
+      }
 
-    final audio = buffer.takeBytes();
-    _audioBuffers.remove(key);
+      sentence.audioSource.addChunk(payload);
 
-    final preview = audio
-        .take(8)
-        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-        .join(' ');
+      if (_playlistInitialized) {
+        unawaited(_appendReadyPlaylistSentences());
+      }
 
-    debugPrint(
-      'TIVA AUDIO ASSEMBLED: response=$responseId '
-      'sentence=$sentenceIndex bytes=${audio.length} '
-      'firstBytes=[$preview]',
-    );
+      if (!_playing && !_playbackPaused) {
+        unawaited(_playNextSentence());
+      }
+    }
 
-    if (audio.isEmpty) return;
-
-    _playQueue.add(
-      _VoiceSentence(
-        responseId: responseId,
-        sentenceIndex: sentenceIndex,
-        audio: audio,
-      ),
-    );
-
-    _playQueue.sort((a, b) {
-      final responseOrder = a.responseId.compareTo(b.responseId);
-      if (responseOrder != 0) return responseOrder;
-      return a.sentenceIndex.compareTo(b.sentenceIndex);
-    });
-
-    _emit('audio.received', {
-      'responseId': responseId,
-      'sentenceIndex': sentenceIndex,
-    });
-
-    unawaited(_playNextSentence());
+    if (sentenceFinal && sentence != null) {
+      sentence.audioSource.finish();
+      _streamingSentences.remove(key);
+    }
   }
 
   Future<void> _playNextSentence() async {
-    if (_playing || _playbackPaused || _playQueue.isEmpty || !_connected)
+    if (_playing ||
+        _playbackPaused ||
+        _playQueue.isEmpty ||
+        !_connected) {
       return;
+    }
 
     final sentence = _playQueue.removeAt(0);
+    final generation = _playbackGeneration;
 
     _playing = true;
+    _playerSourceReady = false;
+    _activeSentence = sentence;
     _activeResponseId = sentence.responseId;
     _activeSentenceIndex = sentence.sentenceIndex;
+    _currentSentenceText = sentence.text;
     _elapsedMs = 0;
 
+    await _prepareActiveSentence(generation);
+  }
+
+  Future<void> _prepareActiveSentence(int generation) async {
+    final sentence = _activeSentence;
+    if (sentence == null ||
+        generation != _playbackGeneration ||
+        !_connected ||
+        !_playing ||
+        _playbackPaused) {
+      return;
+    }
+
     try {
-      final preview = sentence.audio
-          .take(8)
-          .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-          .join(' ');
+      if (!_playerSourceReady) {
+        await sentence.audioSource.waitForFirstChunk();
 
-      debugPrint(
-        'TIVA PLAY REQUEST: response=${sentence.responseId} '
-        'sentence=${sentence.sentenceIndex} '
-        'bytes=${sentence.audio.length} '
-        'firstBytes=[$preview]',
-      );
+        if (generation != _playbackGeneration ||
+            !_connected ||
+            !_playing ||
+            _playbackPaused ||
+            _activeSentence != sentence) {
+          return;
+        }
 
-      await _player.play(
-        BytesSource(
-          sentence.audio,
-          mimeType: 'audio/mpeg',
-        ),
-      );
+        _playlistSentences
+          ..clear()
+          ..add(sentence);
+        _completedPlaylistIndices.clear();
+        _lastPlaylistIndex = null;
+        _playlistInitialized = true;
 
-      debugPrint(
-        'TIVA PLAY COMMAND RETURNED: '
-        'playerState=${_player.state.name}',
-      );
+        await _player.setAudioSource(
+          sentence.audioSource,
+          preload: false,
+        );
 
-      _emit('audio.playing', {
-        'responseId': sentence.responseId,
-        'sentenceIndex': sentence.sentenceIndex,
-      });
+        if (generation != _playbackGeneration ||
+            !_connected ||
+            !_playing ||
+            _activeSentence != sentence) {
+          return;
+        }
+
+        _playerSourceReady = true;
+        _activatePlaylistSentence(0);
+        unawaited(_appendReadyPlaylistSentences());
+      }
+
+      if (_playbackPaused) return;
+
+      unawaited(_runPlayer(generation));
+    } catch (error, stackTrace) {
+      if (generation != _playbackGeneration) return;
 
       _progressTimer?.cancel();
-      _progressTimer = Timer.periodic(
-        const Duration(milliseconds: 250),
-        (_) => _sendPlaybackProgress(),
-      );
-    } catch (error, stackTrace) {
       _playing = false;
-      debugPrint('TIVA audio playback failed: $error');
+      _playerSourceReady = false;
+      _activeSentence = null;
+      _currentSentenceText = null;
+      _playlistInitialized = false;
+      _playlistSentences.clear();
+      _completedPlaylistIndices.clear();
+      _lastPlaylistIndex = null;
+
+      debugPrint('TIVA streaming playback failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      _emit('error', {'message': 'Could not play TIVA audio: $error'});
+      unawaited(_playNextSentence());
+    }
+  }
+
+  Future<void> _appendReadyPlaylistSentences() async {
+    if (!_playlistInitialized ||
+        !_playing ||
+        _playbackPaused ||
+        _playlistSentences.isEmpty) {
+      return;
+    }
+
+    // Preserve append requests that arrive while another append is pending.
+    if (_playlistAppendInProgress) {
+      _playlistAppendRequested = true;
+      return;
+    }
+
+    final generation = _playbackGeneration;
+    _playlistAppendInProgress = true;
+
+    try {
+      while (generation == _playbackGeneration &&
+          _playlistInitialized &&
+          _playing &&
+          !_playbackPaused &&
+          _playlistSentences.isNotEmpty) {
+        final last = _playlistSentences.last;
+        final nextIndex = last.sentenceIndex + 1;
+
+        final nextPosition = _playQueue.indexWhere(
+          (item) =>
+              item.responseId == last.responseId &&
+              item.sentenceIndex == nextIndex,
+        );
+
+        if (nextPosition < 0) break;
+
+        final next = _playQueue[nextPosition];
+
+        // Only append a sentence once its first audio bytes exist.
+        if (!next.audioSource.hasFirstChunk) break;
+
+        await _player.addAudioSource(next.audioSource);
+
+        // Never let an append from an old playback session enter a new one.
+        if (generation != _playbackGeneration ||
+            !_playlistInitialized ||
+            !_playing) {
+          break;
+        }
+
+        _playQueue.remove(next);
+        _playlistSentences.add(next);
+
+        debugPrint(
+          'TIVA PLAYLIST APPEND: response=${next.responseId} '
+          'sentence=${next.sentenceIndex} '
+          'playlistSize=${_playlistSentences.length}',
+        );
+      }
+    } catch (error, stackTrace) {
+      debugPrint('TIVA playlist append failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      _emit('error', {
+        'message': 'Could not prepare the next TIVA audio sentence: $error',
+      });
+    } finally {
+      _playlistAppendInProgress = false;
+
+      final retryRequested = _playlistAppendRequested;
+      _playlistAppendRequested = false;
+
+      if (retryRequested &&
+          _playlistInitialized &&
+          _playing &&
+          !_playbackPaused) {
+        unawaited(_appendReadyPlaylistSentences());
+      }
+    }
+  }
+
+  void _handlePlaylistIndexChanged(int? index) {
+    if (!_playlistInitialized ||
+        index == null ||
+        index < 0 ||
+        index >= _playlistSentences.length) {
+      return;
+    }
+
+    if (_lastPlaylistIndex == index) return;
+
+    final previousIndex = _lastPlaylistIndex;
+
+    if (previousIndex != null && previousIndex < index) {
+      // Account for every sentence crossed by a playlist index change.
+      for (var completedIndex = previousIndex;
+          completedIndex < index;
+          completedIndex++) {
+        _completePlaylistSentence(completedIndex);
+      }
+    }
+
+    _activatePlaylistSentence(index);
+  }
+
+  void _activatePlaylistSentence(int index) {
+    if (index < 0 || index >= _playlistSentences.length) return;
+
+    final sentence = _playlistSentences[index];
+
+    // currentIndexStream and initial setup can report the same item.
+    if (_lastPlaylistIndex == index && _activeSentence == sentence) {
+      return;
+    }
+
+    _lastPlaylistIndex = index;
+    _activeSentence = sentence;
+    _activeResponseId = sentence.responseId;
+    _activeSentenceIndex = sentence.sentenceIndex;
+    _currentSentenceText = sentence.text;
+    _elapsedMs = 0;
+    _playing = true;
+    _playerSourceReady = true;
+
+    debugPrint(
+      'TIVA STREAM PLAY: response=${sentence.responseId} '
+      'sentence=${sentence.sentenceIndex} playlistIndex=$index',
+    );
+
+    _emit('audio.playing', {
+      'responseId': sentence.responseId,
+      'sentenceIndex': sentence.sentenceIndex,
+    });
+
+    _progressTimer?.cancel();
+    _progressTimer = Timer.periodic(
+      const Duration(milliseconds: 250),
+      (_) => _sendPlaybackProgress(),
+    );
+  }
+
+  void _completePlaylistSentence(int index) {
+    if (index < 0 ||
+        index >= _playlistSentences.length ||
+        !_completedPlaylistIndices.add(index)) {
+      return;
+    }
+
+    final sentence = _playlistSentences[index];
+    final responseId = sentence.responseId;
+
+    _sendPlaybackProgress();
+
+    _playedSentences[responseId] =
+        (_playedSentences[responseId] ?? 0) + 1;
+
+    _sentenceTexts.remove(
+      '$responseId:${sentence.sentenceIndex}',
+    );
+
+    _emit('audio.completed', {
+      'responseId': responseId,
+    });
+
+    _tryFinishResponse(responseId);
+  }
+
+  Future<void> _runPlayer(int generation) async {
+    try {
+      await _player.play();
+    } catch (error, stackTrace) {
+      if (generation != _playbackGeneration || !_playing) return;
+
+      _progressTimer?.cancel();
+      _playing = false;
+      _playerSourceReady = false;
+      _activeSentence = null;
+      _currentSentenceText = null;
+      _playlistInitialized = false;
+      _playlistSentences.clear();
+      _completedPlaylistIndices.clear();
+      _lastPlaylistIndex = null;
+
+      debugPrint('TIVA player error: $error');
       debugPrintStack(stackTrace: stackTrace);
       _emit('error', {'message': 'Could not play TIVA audio: $error'});
       unawaited(_playNextSentence());
@@ -638,14 +907,25 @@ class LiveVoiceService {
     if (!_playing) return;
 
     _progressTimer?.cancel();
-    _sendPlaybackProgress();
 
-    final responseId = _activeResponseId;
-    _playedSentences[responseId] = (_playedSentences[responseId] ?? 0) + 1;
+    // ProcessingState.completed confirms the entire playlist has finished.
+    // Account for any index events the player may not have emitted.
+    for (var index = 0; index < _playlistSentences.length; index++) {
+      _completePlaylistSentence(index);
+    }
 
     _playing = false;
-    _emit('audio.completed', {'responseId': responseId});
+    _playerSourceReady = false;
+    _activeSentence = null;
+    _currentSentenceText = null;
+    _playlistInitialized = false;
+    _playlistSentences.clear();
+    _completedPlaylistIndices.clear();
+    _lastPlaylistIndex = null;
+
+    final responseId = _activeResponseId;
     _tryFinishResponse(responseId);
+
     unawaited(_playNextSentence());
   }
 
@@ -658,8 +938,13 @@ class LiveVoiceService {
     final hasQueuedAudio = _playQueue.any(
       (item) => item.responseId == responseId,
     );
+    final hasStreamingAudio = _streamingSentences.values.any(
+      (item) => item.responseId == responseId,
+    );
 
-    if (hasQueuedAudio || (_playing && _activeResponseId == responseId)) {
+    if (hasQueuedAudio ||
+        hasStreamingAudio ||
+        (_playing && _activeResponseId == responseId)) {
       return;
     }
 
@@ -691,7 +976,7 @@ class LiveVoiceService {
     _playbackPaused = true;
     _progressTimer?.cancel();
 
-    if (_playing) {
+    if (_playing && _playerSourceReady) {
       try {
         await _player.pause();
       } catch (error) {
@@ -700,12 +985,7 @@ class LiveVoiceService {
         return;
       }
 
-      try {
-        final position = await _player.getCurrentPosition();
-        if (position != null) {
-          _elapsedMs = position.inMilliseconds;
-        }
-      } catch (_) {}
+      _elapsedMs = _player.position.inMilliseconds;
 
       _sendPlaybackProgress();
     }
@@ -727,14 +1007,16 @@ class LiveVoiceService {
     _playbackPaused = false;
 
     try {
-      if (_playing) {
-        await _player.resume();
+      if (_playing && _playerSourceReady) {
+        unawaited(_runPlayer(_playbackGeneration));
 
         _progressTimer?.cancel();
         _progressTimer = Timer.periodic(
           const Duration(milliseconds: 250),
           (_) => _sendPlaybackProgress(),
         );
+      } else if (_playing) {
+        unawaited(_prepareActiveSentence(_playbackGeneration));
       } else {
         unawaited(_playNextSentence());
       }
@@ -753,12 +1035,28 @@ class LiveVoiceService {
       _sendPlaybackProgress();
     }
 
+    _playbackGeneration++;
+
+    final sources = <_LiveVoiceAudioSource>{
+      ..._streamingSentences.values.map((item) => item.audioSource),
+      ..._playQueue.map((item) => item.audioSource),
+      if (_activeSentence != null) _activeSentence!.audioSource,
+    };
+
+    for (final source in sources) {
+      source.finish();
+    }
+
+    _streamingSentences.clear();
     _playQueue.clear();
-    _audioBuffers.clear();
+    _sentenceTexts.clear();
+    _activeSentence = null;
+    _currentSentenceText = null;
+    _playing = false;
+    _playerSourceReady = false;
 
     await _player.stop();
 
-    _playing = false;
     _emit('playback.interrupted');
   }
 
@@ -873,8 +1171,19 @@ class LiveVoiceService {
     _playbackPaused = false;
     _pendingPcm.clear();
     _resetMicrophoneLevel();
-    _audioBuffers.clear();
+    _streamingSentences.clear();
     _playQueue.clear();
+    _sentenceTexts.clear();
+
+    // Clear playlist metadata before a later session reconnects.
+    _playlistInitialized = false;
+    _playlistSentences.clear();
+    _completedPlaylistIndices.clear();
+    _lastPlaylistIndex = null;
+    _playlistAppendRequested = false;
+
+    _activeSentence = null;
+    _currentSentenceText = null;
     _expectedSentences.clear();
     _playedSentences.clear();
     _captureClock?.stop();
@@ -896,19 +1205,14 @@ class LiveVoiceService {
     _positionSubscription = null;
 
     try {
-      await _playerCompleteSubscription?.cancel();
-    } catch (_) {}
-    _playerCompleteSubscription = null;
-
-    try {
       await _playerStateSubscription?.cancel();
     } catch (_) {}
     _playerStateSubscription = null;
 
     try {
-      await _playerLogSubscription?.cancel();
+      await _currentIndexSubscription?.cancel();
     } catch (_) {}
-    _playerLogSubscription = null;
+    _currentIndexSubscription = null;
 
     try {
       await _recorder.dispose();
@@ -925,14 +1229,78 @@ class LiveVoiceService {
   }
 }
 
+// ignore: experimental_member_use
+class _LiveVoiceAudioSource extends StreamAudioSource {
+  final StreamController<List<int>> _controller =
+      StreamController<List<int>>();
+  final Completer<void> _firstChunk = Completer<void>();
+  bool _finished = false;
+  bool _hasAudioChunk = false;
+
+  bool get hasFirstChunk => _hasAudioChunk;
+
+  void addChunk(List<int> chunk) {
+    if (_finished || chunk.isEmpty || _controller.isClosed) return;
+
+    _controller.add(List<int>.from(chunk));
+    _hasAudioChunk = true;
+
+    if (!_firstChunk.isCompleted) {
+      _firstChunk.complete();
+    }
+  }
+
+  void finish() {
+    if (_finished) return;
+    _finished = true;
+
+    if (!_firstChunk.isCompleted) {
+      _firstChunk.completeError(
+        StateError('TIVA received an empty audio stream.'),
+      );
+    }
+
+    if (!_controller.isClosed) {
+      unawaited(_controller.close());
+    }
+  }
+
+  Future<void> waitForFirstChunk() {
+    return _firstChunk.future;
+  }
+
+  @override
+  Future<StreamAudioResponse> request([int? start, int? end]) async {
+    if (start != null || end != null) {
+      throw UnsupportedError(
+        'TIVA live audio streaming does not support byte ranges.',
+      );
+    }
+
+    await waitForFirstChunk();
+
+    return StreamAudioResponse(
+      sourceLength: null,
+      contentLength: null,
+      offset: null,
+      rangeRequestsSupported: false,
+      stream: _controller.stream,
+      contentType: 'audio/mpeg',
+    );
+  }
+}
+
 class _VoiceSentence {
-  const _VoiceSentence({
+  _VoiceSentence({
     required this.responseId,
     required this.sentenceIndex,
-    required this.audio,
+    required this.audioSource,
+    required this.text,
   });
 
   final int responseId;
   final int sentenceIndex;
-  final Uint8List audio;
+  final _LiveVoiceAudioSource audioSource;
+  String text;
+  bool audioReceivedEventEmitted = false;
 }

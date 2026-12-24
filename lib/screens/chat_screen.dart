@@ -2594,7 +2594,7 @@ class ChatScreenState extends State<ChatScreen> {
 
       if (!mounted || image == null) return;
 
-      await _addPickedImages([image]);
+      await _addPickedImages([image], fallbackExtension: 'jpg');
     } catch (e) {
       if (!mounted) return;
 
@@ -2628,19 +2628,40 @@ class ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _addPickedImages(List<XFile> images) async {
+  Future<void> _addPickedImages(
+    List<XFile> images, {
+    String? fallbackExtension,
+  }) async {
     final additions = <_PickedAttachment>[];
 
     for (final image in images) {
-      final extension = image.name.contains('.')
-          ? image.name.split('.').last
+      final name = image.name.trim();
+      final pathName = image.path.split(RegExp(r'[/\\\\]')).last;
+      final sourceName = name.isNotEmpty ? name : pathName;
+
+      var extension = sourceName.contains('.')
+          ? sourceName.split('.').last.toLowerCase()
           : null;
+
+      if (extension == null || extension.isEmpty) {
+        extension = fallbackExtension;
+      }
+
+      final safeExtension = extension == null || extension.isEmpty
+          ? null
+          : extension;
+
+      final attachmentName = sourceName.contains('.')
+          ? sourceName
+          : safeExtension == null
+          ? sourceName
+          : 'tiva_image_${DateTime.now().microsecondsSinceEpoch}.$safeExtension';
 
       additions.add(
         _PickedAttachment.restored(
-          name: image.name,
+          name: attachmentName,
           size: await image.length(),
-          extension: extension,
+          extension: safeExtension,
           previewBytes: null,
           sourcePath: image.path,
         ),
@@ -3157,8 +3178,7 @@ class ChatScreenState extends State<ChatScreen> {
                         controller: controller,
                         minLines: 1,
                         maxLines: 5,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => send(),
+                        textInputAction: TextInputAction.newline,
                         decoration: InputDecoration(
                           hintText: listening ? 'Listening…' : 'Message TIVA',
                           filled: false,

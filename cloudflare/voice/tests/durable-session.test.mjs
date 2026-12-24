@@ -219,9 +219,10 @@ test("voice pipeline transcribes, streams TIVA speech and completes playback", a
     typeof value !== "string"
   );
 
-  assert.equal(binaryFrames.length, 1);
+  assert.equal(binaryFrames.length, 2);
 
   const audioFrame = unpackDownlinkFrame(binaryFrames[0]);
+  const finalFrame = unpackDownlinkFrame(binaryFrames[1]);
 
   assert.deepEqual(
     Array.from(audioFrame.payload),
@@ -229,8 +230,38 @@ test("voice pipeline transcribes, streams TIVA speech and completes playback", a
   );
 
   assert.equal(audioFrame.sentenceIndex, 0);
+  assert.equal(audioFrame.flags, 0);
+
+  assert.equal(finalFrame.sentenceIndex, 0);
+  assert.equal(finalFrame.flags, 1);
+  assert.equal(finalFrame.payload.byteLength, 0);
+  assert.equal(finalFrame.chunkSeq, audioFrame.chunkSeq + 1);
 
   const responseId = finished.responseId;
+
+  const sentenceText = messages.find(message =>
+    message.type === "sentence.text"
+  );
+
+  assert.ok(sentenceText, "TIVA should send sentence text before audio");
+  assert.equal(sentenceText.responseId, responseId);
+  assert.equal(sentenceText.sentenceIndex, 0);
+  assert.equal(sentenceText.text, "Hello there.");
+
+  const sentenceTextIndex = sent.findIndex(value =>
+    typeof value === "string" &&
+    JSON.parse(value).type === "sentence.text"
+  );
+
+  const firstAudioIndex = sent.findIndex(value =>
+    typeof value !== "string"
+  );
+
+  assert.ok(sentenceTextIndex >= 0);
+  assert.ok(
+    firstAudioIndex > sentenceTextIndex,
+    "Sentence text must arrive before its audio"
+  );
 
   assert.equal(session.core.state, "PAL_SPEAKING");
 
@@ -257,6 +288,119 @@ test("voice pipeline transcribes, streams TIVA speech and completes playback", a
   assert.ok(readJsonMessages(sent).some(message =>
     message.type === "response.completed"
   ));
+});
+
+test("voice pipeline runs three concurrent synthesis jobs without reordering sentence indexes", async () => {
+  let synthesisCalls = 0;
+  let releaseFirstSynthesis;
+
+  let resolveAgentFinished;
+  const agentFinished = new Promise(resolve => {
+    resolveAgentFinished = resolve;
+  });
+
+  let resolveFirstSynthesisStarted;
+  const firstSynthesisStarted = new Promise(resolve => {
+    resolveFirstSynthesisStarted = resolve;
+  });
+
+  let resolveSecondSynthesisCompleted;
+  const secondSynthesisCompleted = new Promise(resolve => {
+    resolveSecondSynthesisCompleted = resolve;
+  });
+
+  let resolveThirdSynthesisCompleted;
+  const thirdSynthesisCompleted = new Promise(resolve => {
+    resolveThirdSynthesisCompleted = resolve;
+  });
+
+  const firstSynthesisGate = new Promise(resolve => {
+    releaseFirstSynthesis = resolve;
+  });
+
+  const { session, sent } = makePipelineSession({
+    agent: async (_input, _uid, _env, { onText }) => {
+      await onText("First sentence. ");
+      await onText("Second sentence. ");
+      await onText("Third sentence.");
+      resolveAgentFinished();
+      return {
+        text: "First sentence. Second sentence. Third sentence.",
+      };
+    },
+
+    synthesize: async (_text, { onAudio }) => {
+      const call = ++synthesisCalls;
+
+      if (call === 1) {
+        resolveFirstSynthesisStarted();
+        await firstSynthesisGate;
+      }
+
+      await onAudio(new Uint8Array([call, 2, 3, 4]));
+
+      if (call === 2) resolveSecondSynthesisCompleted();
+      if (call === 3) resolveThirdSynthesisCompleted();
+    },
+  });
+
+  await session.transcribeAndRespond(
+    new Uint8Array([0, 0, 0, 0]),
+  );
+
+  assert.ok(session.generationTask);
+  await firstSynthesisStarted;
+  await agentFinished;
+  await Promise.all([
+    secondSynthesisCompleted,
+    thirdSynthesisCompleted,
+  ]);
+
+  assert.equal(
+    session.core.active.text,
+    "First sentence. Second sentence. Third sentence.",
+    "All text segments should be processed while TTS is running",
+  );
+
+  assert.equal(
+    synthesisCalls,
+    3,
+    "The second and third TTS jobs should complete while the first remains blocked",
+  );
+
+  const messagesBeforeRelease = readJsonMessages(sent);
+  const sentenceMessages = messagesBeforeRelease.filter(message =>
+    message.type === "sentence.text"
+  );
+
+  assert.deepEqual(
+    sentenceMessages.map(message => message.sentenceIndex),
+    [0, 1, 2],
+    "Sentence indexes must remain in generation order",
+  );
+
+  assert.deepEqual(
+    sentenceMessages.map(message => message.text),
+    ["First sentence.", "Second sentence.", "Third sentence."],
+  );
+
+  assert.equal(
+    messagesBeforeRelease.some(message =>
+      message.type === "response.finished"
+    ),
+    false,
+    "The response must not finish while the first synthesis is still running",
+  );
+
+  releaseFirstSynthesis();
+  await session.generationTask;
+
+  const finished = readJsonMessages(sent).find(message =>
+    message.type === "response.finished"
+  );
+
+  assert.ok(finished, "TIVA should finish after all three synthesis jobs complete");
+  assert.equal(finished.sentences, 3);
 });
 
 test("voice pipeline cancels speech synthesis when the user interrupts", async () => {

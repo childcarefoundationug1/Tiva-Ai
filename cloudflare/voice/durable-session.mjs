@@ -817,10 +817,74 @@ export class TivaVoiceSession {
     const segmenter = new SentenceSegmenter(26);
     let callbackChain = Promise.resolve();
     let generationError = null;
+    let synthesisError = null;
 
-    const consumeDelta = async delta => {
+    const maxConcurrentSynthesis = 3;
+    const pendingSentences = [];
+    const synthesisTasks = new Set();
+    let activeSynthesis = 0;
+
+    const pumpSynthesis = () => {
+      while (
+        activeSynthesis < maxConcurrentSynthesis &&
+        pendingSentences.length > 0 &&
+        !signal.aborted &&
+        !synthesisError &&
+        this.core.active?.id === response.id
+      ) {
+        const item = pendingSentences.shift();
+        activeSynthesis++;
+
+        let task;
+        task = this.synthesizeSentence(
+          response,
+          item.text,
+          item.sentenceIndex,
+          signal,
+        ).catch(error => {
+          synthesisError ??= error;
+        }).finally(() => {
+          activeSynthesis--;
+          synthesisTasks.delete(task);
+          pumpSynthesis();
+        });
+
+        synthesisTasks.add(task);
+      }
+    };
+
+    const enqueueSentence = sentence => {
       if (
         signal.aborted ||
+        synthesisError ||
+        this.core.active?.id !== response.id
+      ) {
+        return;
+      }
+
+      const sentenceIndex = this.core.addSentence(
+        response.id,
+        sentence,
+      );
+
+      this.sendJson("sentence.text", {
+        responseId: response.id,
+        sentenceIndex,
+        text: sentence,
+      });
+
+      pendingSentences.push({
+        text: sentence,
+        sentenceIndex,
+      });
+
+      pumpSynthesis();
+    };
+
+    const consumeDelta = delta => {
+      if (
+        signal.aborted ||
+        generationError ||
         this.core.active?.id !== response.id
       ) {
         return;
@@ -828,22 +892,17 @@ export class TivaVoiceSession {
 
       this.core.appendText(response.id, delta);
 
-      const sentences = segmenter.feed(delta);
-
-      for (const sentence of sentences) {
+      for (const sentence of segmenter.feed(delta)) {
         if (signal.aborted) return;
-        await this.synthesizeSentence(response, sentence, signal);
+        enqueueSentence(sentence);
       }
     };
 
     const onText = delta => {
       callbackChain = callbackChain.then(
         () => consumeDelta(delta),
-      );
-
-      callbackChain = callbackChain.catch(error => {
-        generationError = error;
-        throw error;
+      ).catch(error => {
+        generationError ??= error;
       });
 
       return callbackChain;
@@ -870,14 +929,37 @@ export class TivaVoiceSession {
         result.text
       ) {
         await onText(result.text);
+        await callbackChain;
       }
 
-      const remaining = segmenter.flush();
+      if (generationError) throw generationError;
 
-      for (const sentence of remaining) {
+      for (const sentence of segmenter.flush()) {
         if (signal.aborted) return;
-        await this.synthesizeSentence(response, sentence, signal);
+        enqueueSentence(sentence);
       }
+
+      // Drain every active synthesis job before completing the response.
+      // Sentence indexes remain in generation order, even when TTS jobs
+      // finish in a different order.
+      while (
+        activeSynthesis > 0 ||
+        (!synthesisError && pendingSentences.length > 0)
+      ) {
+        if (signal.aborted) return;
+
+        if (synthesisTasks.size === 0) {
+          pumpSynthesis();
+
+          if (synthesisTasks.size === 0) {
+            break;
+          }
+        }
+
+        await Promise.race([...synthesisTasks]);
+      }
+
+      if (synthesisError) throw synthesisError;
 
       if (signal.aborted || this.core.active?.id !== response.id) {
         return;
@@ -900,13 +982,11 @@ export class TivaVoiceSession {
     }
   }
 
-  async synthesizeSentence(response, text, signal) {
+  async synthesizeSentence(response, text, sentenceIndex, signal) {
     if (signal.aborted || this.core.active?.id !== response.id) {
       return;
     }
 
-    const sentenceIndex = this.core.addSentence(response.id, text);
-    let pendingAudio = null;
     let sentFrames = 0;
 
     await this.synthesize(text, {
@@ -926,17 +1006,16 @@ export class TivaVoiceSession {
 
         if (!bytes.byteLength) return;
 
-        if (pendingAudio) {
-          this.sendAudio(
-            response,
-            sentenceIndex,
-            pendingAudio,
-            0,
-          );
-          sentFrames++;
+        if (!this.sendAudio(
+          response,
+          sentenceIndex,
+          bytes,
+          0,
+        )) {
+          throw new Error("Could not send synthesized audio chunk.");
         }
 
-        pendingAudio = bytes.slice();
+        sentFrames++;
       },
 
       onMetadata: async metadata => {
@@ -961,17 +1040,17 @@ export class TivaVoiceSession {
       return;
     }
 
-    if (!pendingAudio) {
+    if (sentFrames === 0) {
       throw new Error("TIVA speech synthesis returned no audio.");
     }
 
     if (!this.sendAudio(
       response,
       sentenceIndex,
-      pendingAudio,
+      new Uint8Array(),
       SENTENCE_FINAL,
     )) {
-      throw new Error("Could not send synthesized audio.");
+      throw new Error("Could not finish synthesized audio stream.");
     }
 
     sentFrames++;

@@ -219,14 +219,44 @@ export class SentenceSegmenter {
       if (sentence) output.push(sentence);
     }
 
-    if (this.buffer.trim().split(/\s+/).length > this.maxWords) {
-      const comma = this.buffer.lastIndexOf(", ");
-      const semicolon = this.buffer.lastIndexOf("; ");
-      const boundary = Math.max(comma, semicolon);
+    while (this.buffer.trim().split(/\s+/).length > this.maxWords) {
+      const words = [...this.buffer.matchAll(/\S+/g)];
+      const target = words[this.maxWords - 1];
 
-      if (boundary > 20) {
-        output.push(this.buffer.slice(0, boundary + 1).trim());
-        this.buffer = this.buffer.slice(boundary + 2);
+      if (!target) break;
+
+      const targetEnd = target.index + target[0].length;
+      const minimumPreferredWords = Math.max(
+        8,
+        Math.floor(this.maxWords * 0.65),
+      );
+
+      const preferredStart = words[minimumPreferredWords - 1];
+      const preferredBoundary = preferredStart
+        ? preferredStart.index
+        : 0;
+
+      const punctuationMatches = [
+        ...this.buffer.slice(preferredBoundary, targetEnd)
+          .matchAll(/[,;:](?=\s)/g),
+      ];
+
+      let boundary = -1;
+
+      if (punctuationMatches.length) {
+        const last = punctuationMatches.at(-1);
+        boundary = preferredBoundary + last.index;
+      } else {
+        boundary = targetEnd;
+      }
+
+      const chunk = this.buffer.slice(0, boundary + 1).trim();
+      this.buffer = this.buffer.slice(boundary + 1).trimStart();
+
+      if (chunk) {
+        output.push(chunk);
+      } else {
+        break;
       }
     }
 

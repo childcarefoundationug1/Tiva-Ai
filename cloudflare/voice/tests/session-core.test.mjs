@@ -102,6 +102,30 @@ test("sentence segmenter preserves unfinished final text", () => {
   assert.deepEqual(segmenter.flush(), ["This is unfinished"]);
 });
 
+test("sentence segmenter splits long unpunctuated text at word boundaries", () => {
+  const segmenter = new SentenceSegmenter(10);
+  const words = Array.from({ length: 25 }, (_, index) => `word${index + 1}`);
+  const chunks = segmenter.feed(words.join(" "));
+
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0].split(/\s+/).length, 10);
+  assert.equal(chunks[1].split(/\s+/).length, 10);
+  assert.equal(segmenter.flush().join(" ").split(/\s+/).length, 5);
+});
+
+test("sentence segmenter prefers natural punctuation near its word limit", () => {
+  const segmenter = new SentenceSegmenter(10);
+  const chunks = segmenter.feed(
+    "one two three four five six seven eight nine ten, " +
+    "eleven twelve thirteen fourteen fifteen sixteen seventeen",
+  );
+
+  assert.equal(chunks.length, 1);
+  assert.match(chunks[0], /ten,$/);
+  assert.equal(chunks[0].split(/\s+/).length, 10);
+  assert.equal(segmenter.flush()[0].startsWith("eleven"), true);
+});
+
 test("session starts and rejects invalid state transitions", () => {
   const session = new VoiceSessionCore({ sessionId: "test-session" });
 

@@ -156,13 +156,21 @@ export function buildSsml(text, voice = "en-US-AriaNeural") {
     throw new TypeError("Unsupported TIVA voice.");
   }
 
+  const spokenText = text.trim();
+  const pitch = spokenText.endsWith("?")
+    ? "+3%"
+    : spokenText.endsWith("!")
+      ? "+2%"
+      : "-1%";
+
   return (
     `<speak version="1.0" ` +
     `xmlns="http://www.w3.org/2001/10/synthesis" ` +
     `xml:lang="en-US">` +
     `<voice name="${voice}">` +
-    `${escapeSsml(text)}` +
-    `</voice></speak>`
+    `<prosody rate="-8%" pitch="${pitch}">` +
+    `${escapeSsml(spokenText)}` +
+    `</prosody></voice></speak>`
   );
 }
 

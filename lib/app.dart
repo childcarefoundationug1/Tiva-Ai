@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'screens/auth_screen.dart';
 import 'screens/shell_screen.dart';
+import 'widgets/offline_connection_overlay.dart';
 import 'theme/tiva_theme.dart';
 
 class TivaApp extends StatelessWidget {
@@ -16,6 +17,9 @@ class TivaApp extends StatelessWidget {
       title: 'TIVA AI',
       debugShowCheckedModeBanner: false,
       theme: TivaTheme.dark(),
+      builder: (context, child) => OfflineConnectionOverlay(
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: StreamBuilder<User?>(
         stream: authStateChanges ?? FirebaseAuth.instance.authStateChanges(),
         builder: (context, snapshot) {

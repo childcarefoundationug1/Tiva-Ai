@@ -105,6 +105,7 @@ class _VoiceScreenState extends State<VoiceScreen>
   bool _liveRestartInProgress = false;
   bool _liveListenerReady = false;
   int _liveSessionGeneration = 0;
+  DateTime? _lastLiveSttLevelDiagnosticAt;
 
   final TextEditingController draftController = TextEditingController();
   final List<Map<String, String>> voiceMessages = [];
@@ -492,6 +493,67 @@ class _VoiceScreenState extends State<VoiceScreen>
     }
   }
 
+  String _normalizeLiveSpeech(String value) {
+    return value
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  bool _isLiveControlCommand(String value) {
+    final command = _normalizeLiveSpeech(value);
+
+    return RegExp(
+      r'^(please )?(wait|hold on|pause|stop|continue|go on|carry on|resume)( please)?$',
+    ).hasMatch(command);
+  }
+
+  bool _isLikelyTivaEcho(String recognizedWords) {
+    if (!liveVoice.isPlaying ||
+        _isLiveControlCommand(recognizedWords)) {
+      return false;
+    }
+
+    final current = liveVoice.currentSentenceText;
+    if (current == null || current.trim().isEmpty) return false;
+
+    final heard = _normalizeLiveSpeech(recognizedWords);
+    final spoken = _normalizeLiveSpeech(current);
+    if (heard.isEmpty || spoken.isEmpty) return false;
+
+    final heardWords = heard.split(' ');
+    final spokenWords = spoken.split(' ');
+
+    if (heardWords.length < 3 ||
+        spokenWords.length < 3 ||
+        heardWords.length > spokenWords.length) {
+      return false;
+    }
+
+    var matchingWords = 0;
+
+    for (var start = 0;
+        start <= spokenWords.length - heardWords.length;
+        start++) {
+      var consecutiveMatches = 0;
+
+      for (var index = 0; index < heardWords.length; index++) {
+        if (heardWords[index] != spokenWords[start + index]) {
+          break;
+        }
+        consecutiveMatches++;
+      }
+
+      if (consecutiveMatches > matchingWords) {
+        matchingWords = consecutiveMatches;
+      }
+    }
+
+    final matchRatio = matchingWords / heardWords.length;
+    return matchRatio >= 0.80;
+  }
+
   String _combinedLiveTranscript() {
     return '$_liveCommitted $_liveCurrent'
         .replaceAll(RegExp(r'\s+'), ' ')
@@ -798,6 +860,14 @@ class _VoiceScreenState extends State<VoiceScreen>
 
           final clean = words.replaceAll(RegExp(r'\s+'), ' ').trim();
 
+          if (clean.isNotEmpty && _isLikelyTivaEcho(clean)) {
+            debugPrint(
+              'TIVA_ECHO_IGNORED chars=${clean.length} '
+              'response=${liveVoice.hasActiveResponse}',
+            );
+            return;
+          }
+
           debugPrint(
             'TIVA_STT_RESULT at=${DateTime.now().toIso8601String()} '
             'final=$isFinal chars=${clean.length} '
@@ -837,6 +907,23 @@ class _VoiceScreenState extends State<VoiceScreen>
               !liveConversation ||
               generation != _liveListenGeneration) {
             return;
+          }
+
+          final now = DateTime.now();
+          final lastDiagnostic = _lastLiveSttLevelDiagnosticAt;
+
+          if (lastDiagnostic == null ||
+              now.difference(lastDiagnostic).inMilliseconds >= 500) {
+            _lastLiveSttLevelDiagnosticAt = now;
+
+            debugPrint(
+              'TIVA_STT_SOUND_LEVEL '
+              'at=${now.toIso8601String()} '
+              'level=${level.toStringAsFixed(2)} '
+              'response=${liveVoice.hasActiveResponse} '
+              'paused=${liveVoice.isResponsePaused} '
+              'speechNotified=$_liveSpeechNotified',
+            );
           }
 
           setState(() {
