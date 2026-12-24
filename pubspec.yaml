@@ -41,6 +41,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icon/wifi_off.svg
+    - assets/audio/tiva_live_open.wav
 
 flutter_launcher_icons:
   android: true
