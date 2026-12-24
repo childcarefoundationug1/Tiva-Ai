@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:record/record.dart';
@@ -38,6 +39,8 @@ class LiveVoiceService {
   StreamSubscription<Uint8List>? _microphoneSubscription;
   StreamSubscription<Duration>? _positionSubscription;
   StreamSubscription<void>? _playerCompleteSubscription;
+  StreamSubscription<PlayerState>? _playerStateSubscription;
+  StreamSubscription<String>? _playerLogSubscription;
 
   final Map<String, BytesBuilder> _audioBuffers = {};
   final List<_VoiceSentence> _playQueue = [];
@@ -164,13 +167,29 @@ class LiveVoiceService {
 
       await _player.setReleaseMode(ReleaseMode.stop);
 
-      _playerCompleteSubscription = _player.onPlayerComplete.listen((_) {
+      _playerCompleteSubscription ??=
+          _player.onPlayerComplete.listen((_) {
         _handleSentenceCompleted();
       });
 
-      _positionSubscription = _player.onPositionChanged.listen((position) {
+      _positionSubscription ??=
+          _player.onPositionChanged.listen((position) {
         _elapsedMs = position.inMilliseconds;
       });
+
+      _playerStateSubscription ??=
+          _player.onPlayerStateChanged.listen((state) {
+        debugPrint('TIVA audio player state: ${state.name}');
+      });
+
+      _playerLogSubscription ??= _player.onLog.listen(
+        (message) {
+          debugPrint('TIVA native audio log: $message');
+        },
+        onError: (Object error) {
+          debugPrint('TIVA native audio log error: $error');
+        },
+      );
     } catch (error) {
       await disconnect();
       rethrow;
@@ -488,9 +507,16 @@ class LiveVoiceService {
 
     final responseId = view.getUint32(2, Endian.big);
     final sentenceIndex = view.getUint16(6, Endian.big);
+    final chunkSeq = view.getUint32(8, Endian.big);
     final flags = view.getUint8(12);
 
     final payload = bytes.sublist(_downlinkHeaderBytes);
+
+    debugPrint(
+      'TIVA DOWNLINK: response=$responseId sentence=$sentenceIndex '
+      'chunk=$chunkSeq flags=$flags frameBytes=${bytes.length} '
+      'payloadBytes=${payload.length}',
+    );
     final key = '$responseId:$sentenceIndex';
 
     final buffer = _audioBuffers.putIfAbsent(
@@ -506,6 +532,17 @@ class LiveVoiceService {
 
     final audio = buffer.takeBytes();
     _audioBuffers.remove(key);
+
+    final preview = audio
+        .take(8)
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join(' ');
+
+    debugPrint(
+      'TIVA AUDIO ASSEMBLED: response=$responseId '
+      'sentence=$sentenceIndex bytes=${audio.length} '
+      'firstBytes=[$preview]',
+    );
 
     if (audio.isEmpty) return;
 
@@ -542,21 +579,45 @@ class LiveVoiceService {
     _activeSentenceIndex = sentence.sentenceIndex;
     _elapsedMs = 0;
 
-    _emit('audio.playing', {
-      'responseId': sentence.responseId,
-      'sentenceIndex': sentence.sentenceIndex,
-    });
-
     try {
-      await _player.play(BytesSource(sentence.audio));
+      final preview = sentence.audio
+          .take(8)
+          .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+          .join(' ');
+
+      debugPrint(
+        'TIVA PLAY REQUEST: response=${sentence.responseId} '
+        'sentence=${sentence.sentenceIndex} '
+        'bytes=${sentence.audio.length} '
+        'firstBytes=[$preview]',
+      );
+
+      await _player.play(
+        BytesSource(
+          sentence.audio,
+          mimeType: 'audio/mpeg',
+        ),
+      );
+
+      debugPrint(
+        'TIVA PLAY COMMAND RETURNED: '
+        'playerState=${_player.state.name}',
+      );
+
+      _emit('audio.playing', {
+        'responseId': sentence.responseId,
+        'sentenceIndex': sentence.sentenceIndex,
+      });
 
       _progressTimer?.cancel();
       _progressTimer = Timer.periodic(
         const Duration(milliseconds: 250),
         (_) => _sendPlaybackProgress(),
       );
-    } catch (error) {
+    } catch (error, stackTrace) {
       _playing = false;
+      debugPrint('TIVA audio playback failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
       _emit('error', {'message': 'Could not play TIVA audio: $error'});
       unawaited(_playNextSentence());
     }
@@ -838,6 +899,16 @@ class LiveVoiceService {
       await _playerCompleteSubscription?.cancel();
     } catch (_) {}
     _playerCompleteSubscription = null;
+
+    try {
+      await _playerStateSubscription?.cancel();
+    } catch (_) {}
+    _playerStateSubscription = null;
+
+    try {
+      await _playerLogSubscription?.cancel();
+    } catch (_) {}
+    _playerLogSubscription = null;
 
     try {
       await _recorder.dispose();

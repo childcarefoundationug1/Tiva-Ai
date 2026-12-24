@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:path_provider/path_provider.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter/services.dart';
@@ -89,6 +90,39 @@ class _PickedAttachment {
 
     return source.readAsBytes();
   }
+}
+
+PopupMenuItem<String> _attachmentMenuItem(
+  String value,
+  String label,
+  String iconPath,
+) {
+  return PopupMenuItem<String>(
+    value: value,
+    height: 46,
+    padding: const EdgeInsets.symmetric(horizontal: 14),
+    child: SizedBox(
+      width: 142,
+      child: Row(
+        children: [
+          SvgPicture.asset(
+            iconPath,
+            width: 21,
+            height: 21,
+          ),
+          const SizedBox(width: 12),
+          Text(
+            label,
+            style: const TextStyle(
+              color: Color(0xFFF4F7F3),
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class ChatScreen extends StatefulWidget {
@@ -2361,8 +2395,46 @@ class ChatScreenState extends State<ChatScreen> {
   }) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(label), duration: const Duration(seconds: 2)),
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.check_circle_rounded,
+              size: 16,
+              color: Color(0xFFB7FF35),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFFF4F7F3),
+                ),
+              ),
+            ),
+          ],
+        ),
+        behavior: SnackBarBehavior.floating,
+        width: 225,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        backgroundColor: const Color(0xFF18251D),
+        elevation: 5,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(
+            color: const Color(0xFFB7FF35).withValues(alpha: 0.20),
+          ),
+        ),
+        duration: const Duration(milliseconds: 1400),
+      ),
     );
   }
 
@@ -2509,6 +2581,71 @@ class ChatScreenState extends State<ChatScreen> {
         ),
       );
     }
+  }
+
+  Future<void> _pickImageFromCamera() async {
+    if (sending || _editingMessageIndex != null) return;
+
+    try {
+      final image = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        imageQuality: 90,
+      );
+
+      if (!mounted || image == null) return;
+
+      await _addPickedImages([image]);
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not open the camera or attach the photo.'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _pickImagesFromPhotos() async {
+    if (sending || _editingMessageIndex != null) return;
+
+    try {
+      final images = await ImagePicker().pickMultiImage(
+        imageQuality: 90,
+      );
+
+      if (!mounted || images.isEmpty) return;
+
+      await _addPickedImages(images);
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not open or read the selected photos.'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _addPickedImages(List<XFile> images) async {
+    final additions = <_PickedAttachment>[];
+
+    for (final image in images) {
+      additions.add(
+        _PickedAttachment(
+          file: PlatformFile(
+            name: image.name,
+            size: await image.length(),
+            path: image.path,
+          ),
+        ),
+      );
+    }
+
+    if (!mounted || additions.isEmpty) return;
+
+    setState(() => _pendingAttachments.addAll(additions));
   }
 
   void _removeAttachment(int index) {
@@ -2962,15 +3099,54 @@ class ChatScreenState extends State<ChatScreen> {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    IconButton(
+                    PopupMenuButton<String>(
                       tooltip: 'Add attachment',
-                      onPressed: sending || _editingMessageIndex != null
-                          ? null
-                          : _pickAttachments,
+                      enabled: !sending && _editingMessageIndex == null,
                       icon: const Icon(
                         Icons.add_rounded,
                         color: TivaColors.text,
                       ),
+                      color: const Color(0xFF101A13),
+                      surfaceTintColor: Colors.transparent,
+                      elevation: 12,
+                      offset: const Offset(0, -8),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(
+                          color: const Color(0xFFB7FF35)
+                              .withValues(alpha: 0.17),
+                        ),
+                      ),
+                      onSelected: (value) {
+                        switch (value) {
+                          case 'camera':
+                            _pickImageFromCamera();
+                            break;
+                          case 'photos':
+                            _pickImagesFromPhotos();
+                            break;
+                          case 'files':
+                            _pickAttachments();
+                            break;
+                        }
+                      },
+                      itemBuilder: (context) => [
+                        _attachmentMenuItem(
+                          'camera',
+                          'Camera',
+                          'assets/icon/attachment_camera.svg',
+                        ),
+                        _attachmentMenuItem(
+                          'photos',
+                          'Photos',
+                          'assets/icon/attachment_photos.svg',
+                        ),
+                        _attachmentMenuItem(
+                          'files',
+                          'Files',
+                          'assets/icon/attachment_files.svg',
+                        ),
+                      ],
                     ),
                     Expanded(
                       child: TextField(
