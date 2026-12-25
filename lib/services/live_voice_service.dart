@@ -1270,6 +1270,7 @@ class _LiveVoiceAudioSource extends StreamAudioSource {
   }
 
   @override
+  // ignore: experimental_member_use
   Future<StreamAudioResponse> request([int? start, int? end]) async {
     if (start != null || end != null) {
       throw UnsupportedError(
@@ -1279,6 +1280,7 @@ class _LiveVoiceAudioSource extends StreamAudioSource {
 
     await waitForFirstChunk();
 
+    // ignore: experimental_member_use
     return StreamAudioResponse(
       sourceLength: null,
       contentLength: null,
